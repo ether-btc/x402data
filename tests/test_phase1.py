@@ -253,3 +253,22 @@ def test_offer_rejects_zero_recipient():
     raw = json.dumps(challenge).encode()
     with pytest.raises(offers.RouteDead, match="ROUTE_DEAD"):
         offers.decode(base64.b64encode(raw), challenge["resource"]["url"], snapshot.digest(raw))
+
+
+def test_prepayment_refusal_publishes_a_degraded_snapshot(tmp_path, monkeypatch):
+    """A refusal BEFORE any payment is still a failure of the snapshot: a degraded
+    manifest must exist, not a bare ValueError escaping fetch. The seam is exercised by
+    forcing budget.page_limit to refuse, because the pinned offer+cap arithmetic cannot."""
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("ROUTE_DEAD: page price above allowance or invalid")
+
+    monkeypatch.setattr(budget, "page_limit", refuse)
+    armed, offer = plan("prepayment refusal", pages=1)
+    published = cli.fetch(armed, offer, pytest.fail, tmp_path, now=NOW)
+    manifest = json.loads((published / "manifest.json").read_bytes())
+    assert manifest["degraded"] is True
+    assert manifest["calls"] == []
+    assert manifest["total_usdc_micros"] == 0
+    with pytest.raises(ValueError):
+        snapshot.verify(published)

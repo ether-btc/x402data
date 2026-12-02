@@ -80,7 +80,14 @@ def fetch(plan, offer, transport, root, *, now=None):
         failure = None
         for seq in range(1, plan["planned_pages"] + 1):
             url = x_search.request_url(plan["query"], cursor)
-            limit = budget.page_limit(plan, seq, spent, offer.amount)
+            # A pre-payment refusal (page outside the plan, or a price above the remaining
+            # allowance) is still a failure of the snapshot: record it and break, so the
+            # degraded manifest exists instead of escaping as a bare ValueError.
+            try:
+                limit = budget.page_limit(plan, seq, spent, offer.amount)
+            except ValueError:
+                failure, amount = "ROUTE_DEAD", 0
+                break
             receipts.append(ledger.append(stream, plan_id=plan_id, seq=seq, state="intent",
                                           reserved=limit, page_cursor=cursor))
             try:

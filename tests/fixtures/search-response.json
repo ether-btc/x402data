@@ -1,0 +1,119 @@
+{
+  "tweets": [
+    {
+      "type": "tweet",
+      "id": "2128157401324921213",
+      "url": "https://x.com/getjoybo/status/2128157401324921213",
+      "twitterUrl": "https://twitter.com/getjoybo/status/2128157401324921213",
+      "text": "x402 support means AI agents can pay for premium content in usdc on polygon. initiate → approve → confirm. three API calls. https://t.co/xRtMHPjgNn",
+      "source": "",
+      "retweetCount": 0,
+      "replyCount": 0,
+      "likeCount": 0,
+      "quoteCount": 0,
+      "viewCount": 6,
+      "createdAt": "Wed Dec 02 16:00:38 +0000 2026",
+      "lang": "en",
+      "bookmarkCount": 0,
+      "isReply": false,
+      "possiblySensitive": false,
+      "inReplyToId": null,
+      "conversationId": "2128157401324921213",
+      "displayTextRange": [
+        0,
+        147
+      ],
+      "inReplyToUserId": null,
+      "inReplyToUsername": null,
+      "author": {
+        "type": "user",
+        "userName": "getjoybo",
+        "url": "https://x.com/getjoybo",
+        "twitterUrl": "https://twitter.com/getjoybo",
+        "id": "1056642340746493954",
+        "name": "joybo",
+        "isVerified": false,
+        "isBlueVerified": false,
+        "verifiedType": null,
+        "profilePicture": "https://pbs.twimg.com/profile_images/2030410006018097152/7R9GXxgd_normal.png",
+        "coverPicture": "https://pbs.twimg.com/profile_banners/1056642340746493954/1772922917",
+        "description": "Looksmaxx your links ✦ https://t.co/nXi8Oqd6Cv",
+        "location": "Los Angeles, CA",
+        "followers": 1236,
+        "following": 414,
+        "status": "",
+        "canDm": false,
+        "canMediaTag": true,
+        "createdAt": "Sun Oct 28 20:22:20 +0000 2018",
+        "entities": {
+          "description": {
+            "urls": [
+              {
+                "display_url": "joybo.app",
+                "expanded_url": "http://joybo.app",
+                "indices": [
+                  23,
+                  46
+                ],
+                "url": "https://t.co/nXi8Oqd6Cv"
+              }
+            ]
+          }
+        },
+        "fastFollowersCount": 0,
+        "favouritesCount": 125,
+        "hasCustomTimelines": true,
+        "isTranslator": false,
+        "mediaCount": 0,
+        "statusesCount": 483,
+        "withheldInCountries": [],
+        "affiliatesHighlightedLabel": {},
+        "possiblySensitive": false,
+        "pinnedTweetIds": [],
+        "profile_bio": {
+          "description": "Looksmaxx your links ✦ https://t.co/nXi8Oqd6Cv",
+          "entities": {
+            "description": {
+              "urls": [
+                {
+                  "display_url": "joybo.app",
+                  "expanded_url": "http://joybo.app",
+                  "indices": [
+                    23,
+                    46
+                  ],
+                  "url": "https://t.co/nXi8Oqd6Cv"
+                }
+              ]
+            }
+          }
+        },
+        "isAutomated": false,
+        "automatedBy": null
+      },
+      "extendedEntities": {},
+      "card": null,
+      "place": {},
+      "entities": {
+        "urls": [
+          {
+            "display_url": "joybo.app/api/docs",
+            "expanded_url": "https://joybo.app/api/docs",
+            "indices": [
+              124,
+              147
+            ],
+            "url": "https://t.co/xRtMHPjgNn"
+          }
+        ]
+      },
+      "isRetweet": false,
+      "isQuote": false,
+      "quoted_tweet": null,
+      "retweeted_tweet": null,
+      "article": null
+    }
+  ],
+  "has_next_page": true,
+  "next_cursor": "DAADDAABCgABHYi74YwXIX0KAAIdiLRNUBtgjgAIAAIAAAACCAADAAAAAAgABAAAAAAKAAUdiLxqJ4AnEAoABh2IvGonf9jwCwAHAAAA8EVtUEM2d0FBQWZRL2dHSk4wdkdwL0FBQUFCUWRpTGlacGR1Qlp4Mkl1cDdzV3VGa0hZaTFZWnZhY0c4ZGlMbkViVlpCQ3gySXRmbFhWaUN3SFlpNEcyS1dNUTBkaUxrM0xocEJBeDJJdTZJS1d1RkZIWWkzTU54YW9DUWRpTFYxc2RlQSt4Mkl0OE9RRm1IWUhZaTVHZW1YMGNVZGlMYytHRnRSUXgySXUwajExcEV5SFlpNU9BWmFjQTBkaUx2aGpCY2hmUjJJdEUxUUcyQ09IWWk2Ym1tYXNjOGRpTGdnbnR0UVFoMkl1bDkwVjFCMQAA"
+}

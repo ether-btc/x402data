@@ -8,12 +8,12 @@ import budget
 import ledger
 import offers
 import snapshot
+from offers import OFFER_PIN
 from pay import Payment
 from sources import x_search
 
 ROOT = Path(__file__).resolve().parent
 BUDGET_PIN = "e90caf390fcbbf3b71fae741b60331b8638e4cc2f084e33ad8855099d54740eb"
-OFFER_PIN = "5a96b069a90ab86393efaf35c5950075fa074501bc90f1b3c552e189d0fc03c2"
 
 
 def policy():
@@ -88,7 +88,7 @@ def fetch(plan, offer, transport, root, *, now=None):
             except offers.RouteDead:
                 failure, amount = "ROUTE_DEAD", 0
             except Exception:
-                failure, amount = "PAYMENT_REJECTED", None
+                failure, amount = "ROUTE_DEAD", None
             else:
                 amount = max(0, payment.amount)
                 failure = _failure(payment, offer.amount)

@@ -15,12 +15,20 @@ python3 cli.py budget
 ```
 
 Pass a snapshot directory returned by `fetch` to `python3 cli.py verify`.
+Verification checks internal consistency and the pinned vendor identity and price.
+It also reconciles settled amounts in `receipts/payments.jsonl` with the recorded calls.
+Consumers should pin the expected `snapshot_id` out of band to guard against snapshot
+substitution. Verification cannot establish that the vendor supplied the bytes.
+
 Fixture fetches default to `.fixture-state` and use simulated balances. The fixture
 challenge is captured from the 402 probe. The search body fixture is a JSON
 reconstruction of one intact post and the pagination fields from the paid call's
 display log. Published gzip files preserve the input fixture bytes exactly.
 
-An unresolved intent counts against the ledger at its reserved amount. A failed
+A fetch uses one of the two weekly slots as soon as its `started` row is written,
+before payment. Failed and zero-spend fetches still use that slot.
+An unresolved intent counts against the ledger at its reserved amount. A transport
+exception with unknown spend is classified as `ROUTE_DEAD` and keeps the reservation. A failed
 fetch stops immediately and publishes a degraded snapshot if the process can
 finish publication. An interrupted plan retains its reservation and cannot run
 again. Identical armed plan inputs produce the same plan ID.

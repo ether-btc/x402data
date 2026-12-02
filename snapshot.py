@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from ledger import sync_directory
+from offers import NETWORK, OFFER_AMOUNT, OFFER_PAY_TO, OFFER_PIN, USDC
 from sources.x_search import page, request_url
 
 
@@ -84,6 +85,32 @@ def publish(root, date, manifest, posts, bodies, receipts):
     return target
 
 
+def _verify_receipts(path, calls):
+    error = "receipts do not reconcile with calls"
+    expected = {call["seq"]: call["amount_usdc_micros"] for call in calls}
+    settled = {}
+    try:
+        with (path / "receipts/payments.jsonl").open("rb") as stream:
+            for line in stream:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError(error)
+                if row.get("state") == "started" and "seq" not in row:
+                    continue
+                seq = row.get("seq")
+                if type(seq) is not int or seq not in expected:
+                    raise ValueError(error)
+                if row.get("state") == "settled":
+                    amount = row.get("amount")
+                    if seq in settled or type(amount) is not int or amount != expected[seq]:
+                        raise ValueError(error)
+                    settled[seq] = amount
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(error) from exc
+    if settled != expected:
+        raise ValueError(error)
+
+
 def verify(path):
     path = Path(path)
     manifest = json.loads((path / "manifest.json").read_bytes())
@@ -101,6 +128,13 @@ def verify(path):
     calls = manifest["calls"]
     if not calls or len(calls) != info["planned_pages"]:
         raise ValueError("gap_detected=true: call count mismatch")
+    vendor = manifest["vendor"]
+    if vendor.get("offer_sha256") != OFFER_PIN:
+        raise ValueError("vendor offer pin mismatch")
+    if vendor.get("payTo") != OFFER_PAY_TO:
+        raise ValueError("payTo mismatch")
+    if vendor.get("network") != NETWORK or vendor.get("asset") != USDC:
+        raise ValueError("network/asset mismatch")
     posts, seen = [], set()
     cursor = None
     for seq, call in enumerate(calls, 1):
@@ -115,8 +149,10 @@ def verify(path):
             raise ValueError("body hash or length mismatch")
         if not 200 <= call["http_status"] < 300:
             raise ValueError("unsuccessful call")
-        if (call["amount_usdc_micros"] <= 0
-                or call["amount_usdc_micros"] != call["balance_before"] - call["balance_after"]):
+        amount = call["amount_usdc_micros"]
+        if type(amount) is not int or amount != OFFER_AMOUNT:
+            raise ValueError("call amount != offered price")
+        if amount != call["balance_before"] - call["balance_after"]:
             raise ValueError("payment delta mismatch")
         page_posts, cursor = page(body)
         if (cursor is None and seq < len(calls)) or (cursor is not None and cursor in seen):
@@ -127,10 +163,12 @@ def verify(path):
     raw_posts = (path / "posts.jsonl").read_bytes()
     if digest(raw_posts) != manifest["posts_sha256"] or raw_posts != posts_bytes(posts):
         raise ValueError("posts hash or normalization mismatch")
-    total = sum(call["amount_usdc_micros"] for call in calls)
+    total = len(calls) * OFFER_AMOUNT
     summary = manifest["budget"]
-    if (total != manifest["total_usdc_micros"]
+    if (type(manifest["total_usdc_micros"]) is not int
+            or total != manifest["total_usdc_micros"]
             or total > summary["cap"]
             or summary["spent_before"] + total != summary["spent_after"]):
         raise ValueError("budget totals mismatch")
+    _verify_receipts(path, calls)
     return manifest

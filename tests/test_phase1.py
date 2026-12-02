@@ -1,3 +1,4 @@
+import base64
 import gzip
 import json
 from datetime import datetime, timezone
@@ -34,6 +35,7 @@ def test_recorded_offer():
     assert offer.amount == 3000
     assert offer.vendor["network"] == "eip155:8453"
     assert offer.vendor["asset"] == offers.USDC
+    assert offer.vendor["payTo"] == "0xf08e0d1dC12420E22122e630e5bD4B2A1d2B43B2"
     with pytest.raises(offers.RouteDead, match="differs from pin"):
         offers.decode(HEADER.read_bytes(), offer.vendor["url"], "0" * 64)
 
@@ -182,3 +184,72 @@ def test_verify_rejects_non_contiguous_cursors(tmp_path):
                               [BODY.read_bytes(), last.read_bytes()], [])
     with pytest.raises(ValueError, match="non-contiguous"):
         snapshot.verify(forged)
+
+
+def test_verify_rejects_recomputed_forgery(tmp_path):
+    published = run(tmp_path, "original query", [BODY])
+    original = snapshot.verify(published)
+    del original["snapshot_id"]
+    body = BODY.read_bytes()
+    posts, _ = cli.x_search.page(body)
+    query = "EVIL QUERY"
+    for index, (vendor_changes, amount, error) in enumerate([
+        ({"payTo": "0x" + "0" * 40}, 12345, "payTo mismatch"),
+        ({"offer_sha256": "0" * 64}, 3000, "vendor offer pin mismatch"),
+        ({"payTo": "0x" + "1" * 40}, 3000, "payTo mismatch"),
+        ({"network": "eip155:1"}, 3000, "network/asset mismatch"),
+        ({"asset": "0x" + "1" * 40}, 3000, "network/asset mismatch"),
+        ({}, 12345, "call amount != offered price"),
+        ({}, 3000, "budget totals mismatch"),
+    ]):
+        call = dict(original["calls"][0], amount_usdc_micros=amount,
+                    balance_before=amount, balance_after=0,
+                    request_sha256=snapshot.digest(cli.x_search.request_url(query, None).encode()))
+        summary = dict(original["budget"], cap=amount, spent_after=amount)
+        total = 12345 if error == "budget totals mismatch" else amount
+        forged = dict(original, query=query, vendor={**original["vendor"], **vendor_changes},
+                      calls=[call], budget=summary, total_usdc_micros=total)
+        receipts = [dict(state="started", plan_id=summary["plan_id"], week="fake"),
+                    dict(state="settled", plan_id=summary["plan_id"], seq=1, amount=amount)]
+        path = snapshot.publish(tmp_path / str(index), "2026-12-02", forged, posts,
+                                [body], receipts)
+        with pytest.raises(ValueError, match=error):
+            snapshot.verify(path)
+
+
+def test_verify_rejects_unreconciled_receipts(tmp_path):
+    published = run(tmp_path, "receipts", [BODY])
+    path = published / "receipts/payments.jsonl"
+    started, intent, settled = map(json.loads, path.read_bytes().splitlines())
+    for receipts in [
+        [started, intent],
+        [started, intent, dict(settled, amount=12345)],
+        [started, intent, settled, dict(intent, seq=2)],
+        [started, intent, settled, settled],
+    ]:
+        path.write_bytes(snapshot.jsonl(receipts))
+        with pytest.raises(ValueError, match="receipts do not reconcile with calls"):
+            snapshot.verify(published)
+
+
+def test_transport_exception_is_route_dead_and_keeps_reservation(tmp_path):
+    armed, offer = plan()
+
+    def transport(url, limit):
+        raise ConnectionError("connection refused")
+
+    published = cli.fetch(armed, offer, transport, tmp_path, now=NOW)
+    with ledger.locked(tmp_path / "ledger.jsonl") as stream:
+        assert ledger.spent(ledger.rows(stream)) == 3000
+    receipts = (published / "receipts/payments.jsonl").read_bytes().splitlines()
+    failure = json.loads(receipts[-1])
+    assert failure["amount"] is None
+    assert failure["failure"] == "ROUTE_DEAD"
+
+
+def test_offer_rejects_zero_recipient():
+    challenge = json.loads(base64.b64decode(HEADER.read_bytes()))
+    challenge["accepts"][0]["payTo"] = "0x" + "0" * 40
+    raw = json.dumps(challenge).encode()
+    with pytest.raises(offers.RouteDead, match="ROUTE_DEAD"):
+        offers.decode(base64.b64encode(raw), challenge["resource"]["url"], snapshot.digest(raw))

@@ -1,8 +1,9 @@
 """Offline P1 command line and reserve-before-pay fetch orchestration."""
 import argparse
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import budget
 import ledger
@@ -24,14 +25,21 @@ def read_offer(path):
     return offers.decode(Path(path).read_bytes(), x_search.URL, OFFER_PIN)
 
 
-def make_plan(query, pages, cap, offer, armed):
+def make_plan(query, pages, cap, offer, armed, *, nonce=None):
     ceiling = policy()["cap"]
     if type(pages) is not int or not 1 <= pages <= budget.MAX_PAGES:
         raise ValueError("invalid planned page count")
     if type(cap) is not int or not pages * offer.amount <= cap <= ceiling:
         raise ValueError("plan exceeds the budget or cannot cover its pages")
+    if nonce is None:
+        nonce = uuid4().hex
+    try:
+        if not isinstance(nonce, str) or UUID(hex=nonce).hex != nonce:
+            raise ValueError("invalid plan nonce")
+    except (ValueError, AttributeError) as exc:
+        raise ValueError("invalid plan nonce") from exc
     plan = dict(query=query, planned_pages=pages, cap=cap, armed=armed, vendor=offer.vendor,
-                offer_amount=offer.amount)
+                offer_amount=offer.amount, nonce=nonce)
     plan["plan_id"] = snapshot.digest(snapshot.canonical(plan))
     return plan
 
@@ -41,7 +49,24 @@ def _week(now):
     return f"{year}-W{week:02}"
 
 
-def _failure(payment, price):
+def _weekly_fetches(entries, now):
+    cutoff = now - timedelta(days=7)
+    count = 0
+    for row in entries:
+        if row["state"] != "started":
+            continue
+        if "started_at" in row:
+            started = datetime.fromisoformat(row["started_at"])
+            if cutoff <= started <= now:
+                count += 1
+        elif row["week"] == _week(now):
+            count += 1
+    return count
+
+
+def _failure(payment, price, limit):
+    if payment.amount > limit:
+        return "PAYMENT_REJECTED"
     if payment.amount == 0 and payment.status in (404, 410):
         return "ROUTE_DEAD"
     if payment.amount != price or payment.status in (402, 403):
@@ -54,7 +79,12 @@ def _failure(payment, price):
 def fetch(plan, offer, transport, root, *, now=None):
     if plan.get("armed") is not True:
         raise ValueError("unarmed plan")
-    expected = make_plan(plan["query"], plan["planned_pages"], plan["cap"], offer, True)
+    if (offer.amount != offers.OFFER_AMOUNT
+            or offer.vendor != dict(url=x_search.URL, network=offers.NETWORK, asset=offers.USDC,
+                                    payTo=offers.OFFER_PAY_TO, offer_sha256=OFFER_PIN)):
+        raise ValueError("ROUTE_DEAD: offer differs from pin")
+    expected = make_plan(plan["query"], plan["planned_pages"], plan["cap"], offer, True,
+                         nonce=plan["nonce"])
     if plan != expected or offer.vendor["offer_sha256"] != OFFER_PIN:
         raise ValueError("ROUTE_DEAD: plan or offer differs from pin")
     now = now or datetime.now(timezone.utc)
@@ -62,20 +92,20 @@ def fetch(plan, offer, transport, root, *, now=None):
     plan_id = plan["plan_id"]
     state = Path(root)
     with ledger.locked(state / "ledger.jsonl") as stream:
-        published = snapshot.existing(state / "snapshots", plan_id)
+        published = snapshot.existing(state / "snapshots", plan_id, plan)
         if published is not None:
             return published
         prior = ledger.rows(stream)
         if any(row["plan_id"] == plan_id for row in prior):
             raise ValueError("plan already attempted")
         week = _week(now)
-        if sum(row["state"] == "started" and row["week"] == week
-               for row in prior) >= policy()["weekly_limit"]:
+        if _weekly_fetches(prior, now) >= policy()["weekly_limit"]:
             raise ValueError("weekly fetch limit reached")
         before = ledger.spent(prior)
-        receipts = [ledger.append(stream, plan_id=plan_id, state="started", week=week)]
+        receipts = [ledger.append(stream, plan_id=plan_id, state="started", week=week,
+                                  started_at=now.isoformat())]
         calls, bodies, posts = [], [], []
-        cursor, seen = None, set()
+        cursor, seen, seen_ids = None, set(), set()
         spent, delivered = 0, 0
         failure = None
         for seq in range(1, plan["planned_pages"] + 1):
@@ -90,6 +120,7 @@ def fetch(plan, offer, transport, root, *, now=None):
                 break
             receipts.append(ledger.append(stream, plan_id=plan_id, seq=seq, state="intent",
                                           reserved=limit, page_cursor=cursor))
+            payment = None
             try:
                 payment = transport(url, limit)
             except offers.RouteDead:
@@ -98,9 +129,11 @@ def fetch(plan, offer, transport, root, *, now=None):
                 failure, amount = "ROUTE_DEAD", None
             else:
                 amount = max(0, payment.amount)
-                failure = _failure(payment, offer.amount)
+                failure = _failure(payment, offer.amount, limit)
                 calls.append(dict(seq=seq, request_sha256=snapshot.digest(url.encode()),
-                                  http_status=payment.status, amount_usdc_micros=payment.amount,
+                                  http_status=payment.status,
+                                  charge_usdc_micros=amount,
+                                  economic_delta_usdc_micros=payment.amount,
                                   balance_before=payment.balance_before,
                                   balance_after=payment.balance_after,
                                   body_sha256=snapshot.digest(payment.body),
@@ -108,7 +141,7 @@ def fetch(plan, offer, transport, root, *, now=None):
                 bodies.append(payment.body)
                 if failure is None:
                     try:
-                        page_posts, next_cursor = x_search.page(payment.body)
+                        page_posts, next_cursor = x_search.unique_page(payment.body, seen_ids)
                         seen.add(cursor)
                         if next_cursor is not None and next_cursor in seen:
                             raise ValueError("repeated cursor")
@@ -120,18 +153,27 @@ def fetch(plan, offer, transport, root, *, now=None):
                         cursor = next_cursor
                         if cursor is None and seq < plan["planned_pages"]:
                             failure = "VENDOR_BUG"
-            outcome = dict(plan_id=plan_id, seq=seq, amount=amount)
+            delta = payment.amount if payment is not None else None
+            charge = (0 if delta is not None and delta < 0 else
+                      max(limit, amount or 0) if failure else amount)
+            if payment is not None:
+                calls[-1]["charge_usdc_micros"] = charge
+            outcome = dict(plan_id=plan_id, seq=seq, charge_usdc_micros=charge,
+                           economic_delta_usdc_micros=delta)
             if failure:
                 outcome.update(state="failed", failure=failure)
             else:
                 outcome.update(state="settled")
             receipts.append(ledger.append(stream, **outcome))
-            spent += limit if amount is None else amount
+            spent += max(limit, charge) if failure else charge
             if failure:
                 break
-        manifest = dict(schema_version=1, source="x_search", query=plan["query"],
-                        vendor=offer.vendor, calls=calls, total_usdc_micros=spent,
-                        completeness=snapshot.completeness(plan["planned_pages"], calls, delivered),
+        total = sum(row["charge_usdc_micros"] for row in receipts
+                    if row["state"] in ("settled", "failed"))
+        manifest = dict(schema_version=2, source="x_search", query=plan["query"], plan=plan,
+                        vendor=offer.vendor, calls=calls, total_usdc_micros=total,
+                        completeness=snapshot.completeness(plan["planned_pages"], calls, delivered,
+                                                           cursor, failure),
                         degraded=failure is not None,
                         budget=dict(plan_id=plan_id, cap=plan["cap"], spent_before=before,
                                     spent_after=before + spent))
@@ -200,10 +242,8 @@ def main(argv=None):
             if path.exists():
                 with ledger.locked(path) as stream:
                     entries = ledger.rows(stream)
-            week = _week(datetime.now(timezone.utc))
             result.update(spent_or_reserved_usdc_micros=ledger.spent(entries),
-                          weekly_fetches=sum(row["state"] == "started" and row["week"] == week
-                                             for row in entries))
+                          weekly_fetches=_weekly_fetches(entries, datetime.now(timezone.utc)))
         print(snapshot.canonical(result).decode())
         return 0
     except (ValueError, KeyError, TypeError, OSError, EOFError) as exc:

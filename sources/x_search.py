@@ -19,7 +19,8 @@ def page(body):
     cursor = payload["next_cursor"]
     if not isinstance(tweets, list) or type(has_next) is not bool:
         raise ValueError("invalid tweets or has_next_page")
-    if not isinstance(cursor, str) or (has_next and not cursor):
+    if (not isinstance(cursor, str) or (has_next and not cursor.strip())
+            or (not has_next and cursor != "")):
         raise ValueError("invalid next_cursor")
     posts = []
     for tweet in tweets:
@@ -32,3 +33,12 @@ def page(body):
             "replyCount", "quoteCount", "viewCount", "bookmarkCount", "lang",
         ) if key in tweet})
     return posts, cursor if has_next else None
+
+
+def unique_page(body, seen_ids):
+    posts, cursor = page(body)
+    ids = {post["id"] for post in posts}
+    if (ids and not ids - seen_ids) or (not ids and cursor is not None):
+        raise ValueError("page contains no new posts")
+    seen_ids.update(ids)
+    return posts, cursor

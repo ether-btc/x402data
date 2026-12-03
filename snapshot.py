@@ -5,11 +5,12 @@ import json
 import os
 import shutil
 import tempfile
+import zlib
 from pathlib import Path
 
 from ledger import sync_directory
 from offers import NETWORK, OFFER_AMOUNT, OFFER_PAY_TO, OFFER_PIN, USDC
-from sources.x_search import page, request_url
+from sources.x_search import unique_page, request_url
 
 
 def canonical(value):
@@ -32,19 +33,35 @@ def posts_bytes(posts):
     return jsonl(by_id[key] for key in sorted(by_id))
 
 
-def completeness(planned, calls, delivered):
+def completeness(planned, calls, delivered, next_cursor=None, failure=None):
+    complete = delivered == planned and failure is None
+    classification = ("incomplete" if not complete else
+                      "bounded" if next_cursor is not None else "exhaustive")
     return dict(planned_pages=planned, delivered_pages=delivered,
                 first_cursor=calls[0]["page_cursor"] if calls else None,
                 last_cursor=calls[-1]["page_cursor"] if calls else None,
-                gap_detected=delivered != planned)
+                next_cursor=next_cursor, classification=classification,
+                gap_detected=not complete)
 
 
-def existing(root, plan_id):
+def existing(root, plan_id, plan=None):
     for path in sorted(Path(root).glob("x_search/*/*/manifest.json")):
         if path.parent.name.startswith("."):
             continue
-        if json.loads(path.read_bytes())["budget"]["plan_id"] == plan_id:
-            return path.parent
+        try:
+            manifest = verify(path.parent)
+            saved_plan = manifest["plan"]
+            unsigned_plan = {key: value for key, value in saved_plan.items() if key != "plan_id"}
+            if (saved_plan["plan_id"] == plan_id
+                    and digest(canonical(unsigned_plan)) == plan_id
+                    and manifest["budget"]["plan_id"] == plan_id
+                    and manifest["query"] == saved_plan["query"]
+                    and manifest["completeness"]["planned_pages"] == saved_plan["planned_pages"]
+                    and (plan is None or saved_plan == plan)):
+                return path.parent
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError,
+                EOFError, OverflowError, zlib.error):
+            continue
     return None
 
 
@@ -56,22 +73,30 @@ def _write(path, raw):
 
 
 def publish(root, date, manifest, posts, bodies, receipts):
-    previous = existing(root, manifest["budget"]["plan_id"])
+    previous = existing(root, manifest["budget"]["plan_id"], manifest.get("plan"))
     if previous is not None:
-        return previous
+        candidate = verify(previous)
+        if (candidate["query"] == manifest.get("query")
+                and candidate["completeness"]["planned_pages"]
+                == manifest["completeness"]["planned_pages"]):
+            return previous
     post_data = posts_bytes(posts)
-    document = {**manifest, "posts_sha256": digest(post_data)}
+    receipt_data = jsonl(receipts)
+    document = {**manifest, "posts_sha256": digest(post_data),
+                "receipts_sha256": digest(receipt_data)}
     document["snapshot_id"] = digest(canonical(document))
     parent = Path(root) / "x_search" / date
     parent.mkdir(parents=True, exist_ok=True)
     target = parent / document["snapshot_id"]
+    if target.exists():
+        raise FileExistsError(f"snapshot directory already exists: {target}")
     staging = Path(tempfile.mkdtemp(prefix=".tmp-", dir=parent))
     try:
         (staging / "raw").mkdir()
         (staging / "receipts").mkdir()
         for seq, body in enumerate(bodies, 1):
             _write(staging / "raw" / f"call-{seq:03}.json.gz", gzip.compress(body, mtime=0))
-        _write(staging / "receipts/payments.jsonl", jsonl(receipts))
+        _write(staging / "receipts/payments.jsonl", receipt_data)
         _write(staging / "posts.jsonl", post_data)
         _write(staging / "manifest.json", canonical(document) + b"\n")
         for directory in (staging / "raw", staging / "receipts", staging):
@@ -85,41 +110,54 @@ def publish(root, date, manifest, posts, bodies, receipts):
     return target
 
 
-def _verify_receipts(path, calls):
+def _verify_receipts(path, calls, plan_id, expected_hash):
     error = "receipts do not reconcile with calls"
-    expected = {call["seq"]: call["amount_usdc_micros"] for call in calls}
-    settled = {}
     try:
-        with (path / "receipts/payments.jsonl").open("rb") as stream:
-            for line in stream:
-                row = json.loads(line)
-                if not isinstance(row, dict):
-                    raise ValueError(error)
-                if row.get("state") == "started" and "seq" not in row:
-                    continue
-                seq = row.get("seq")
-                if type(seq) is not int or seq not in expected:
-                    raise ValueError(error)
-                if row.get("state") == "settled":
-                    amount = row.get("amount")
-                    if seq in settled or type(amount) is not int or amount != expected[seq]:
-                        raise ValueError(error)
-                    settled[seq] = amount
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raw = (path / "receipts/payments.jsonl").read_bytes()
+        if digest(raw) != expected_hash:
+            raise ValueError(error)
+        rows = [json.loads(line) for line in raw.splitlines()]
+        if (len(rows) != 1 + 2 * len(calls) or not isinstance(rows[0], dict)
+                or rows[0].get("state") != "started" or "seq" in rows[0]
+                or rows[0].get("plan_id") != plan_id):
+            raise ValueError(error)
+        failed = False
+        for seq, call in enumerate(calls, 1):
+            intent, outcome = rows[2 * seq - 1:2 * seq + 1]
+            if (not isinstance(intent, dict) or not isinstance(outcome, dict)
+                    or intent.get("state") != "intent"
+                    or outcome.get("state") not in ("settled", "failed")
+                    or type(intent.get("seq")) is not int or intent["seq"] != seq
+                    or type(outcome.get("seq")) is not int or outcome["seq"] != seq
+                    or intent.get("plan_id") != plan_id or outcome.get("plan_id") != plan_id
+                    or type(intent.get("reserved")) is not int or intent["reserved"] <= 0
+                    or intent.get("page_cursor") != call["page_cursor"]
+                    or type(outcome.get("charge_usdc_micros")) is not int
+                    or outcome["charge_usdc_micros"] < 0
+                    or type(outcome.get("economic_delta_usdc_micros")) is not int
+                    or outcome["charge_usdc_micros"] != call["charge_usdc_micros"]
+                    or outcome["economic_delta_usdc_micros"] != call["economic_delta_usdc_micros"]):
+                raise ValueError(error)
+            failed |= outcome["state"] == "failed"
+        return failed
+    except (OSError, UnicodeError, json.JSONDecodeError, IndexError, KeyError, TypeError) as exc:
         raise ValueError(error) from exc
-    if settled != expected:
-        raise ValueError(error)
 
 
 def verify(path):
     path = Path(path)
     manifest = json.loads((path / "manifest.json").read_bytes())
+    if not isinstance(manifest, dict) or "snapshot_id" not in manifest:
+        raise ValueError("manifest must be an object with a snapshot ID")
     unsigned = {key: value for key, value in manifest.items() if key != "snapshot_id"}
     if (manifest["snapshot_id"] != digest(canonical(unsigned))
             or path.name != manifest["snapshot_id"]):
         raise ValueError("snapshot ID mismatch")
-    if manifest["schema_version"] != 1 or manifest["source"] != "x_search":
+    if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 2 or manifest["source"] != "x_search":
         raise ValueError("unsupported snapshot schema or source")
+    if manifest.get("degraded") and manifest.get("calls") and "plan" in manifest:
+        _verify_receipts(path, manifest["calls"], manifest["budget"]["plan_id"],
+                         manifest["receipts_sha256"])
     info = manifest["completeness"]
     if info["gap_detected"] or info["delivered_pages"] != info["planned_pages"]:
         raise ValueError("gap_detected=true: incomplete snapshot")
@@ -135,7 +173,7 @@ def verify(path):
         raise ValueError("payTo mismatch")
     if vendor.get("network") != NETWORK or vendor.get("asset") != USDC:
         raise ValueError("network/asset mismatch")
-    posts, seen = [], set()
+    posts, seen, seen_ids = [], set(), set()
     cursor = None
     for seq, call in enumerate(calls, 1):
         if call["seq"] != seq or call["page_cursor"] != cursor or cursor in seen:
@@ -149,26 +187,46 @@ def verify(path):
             raise ValueError("body hash or length mismatch")
         if not 200 <= call["http_status"] < 300:
             raise ValueError("unsuccessful call")
-        amount = call["amount_usdc_micros"]
+        amount = call["charge_usdc_micros"]
+        delta = call["economic_delta_usdc_micros"]
         if type(amount) is not int or amount != OFFER_AMOUNT:
             raise ValueError("call amount != offered price")
-        if amount != call["balance_before"] - call["balance_after"]:
+        if type(delta) is not int or delta != amount or delta != call["balance_before"] - call["balance_after"]:
             raise ValueError("payment delta mismatch")
-        page_posts, cursor = page(body)
+        page_posts, cursor = unique_page(body, seen_ids)
         if (cursor is None and seq < len(calls)) or (cursor is not None and cursor in seen):
             raise ValueError("gap_detected=true: invalid next cursor")
         posts.extend(page_posts)
-    if info != completeness(len(calls), calls, len(calls)):
+    if info != completeness(len(calls), calls, len(calls), cursor):
         raise ValueError("gap_detected=true: inconsistent completeness")
     raw_posts = (path / "posts.jsonl").read_bytes()
     if digest(raw_posts) != manifest["posts_sha256"] or raw_posts != posts_bytes(posts):
         raise ValueError("posts hash or normalization mismatch")
-    total = len(calls) * OFFER_AMOUNT
+    total = sum(call["charge_usdc_micros"] for call in calls)
     summary = manifest["budget"]
     if (type(manifest["total_usdc_micros"]) is not int
             or total != manifest["total_usdc_micros"]
             or total > summary["cap"]
             or summary["spent_before"] + total != summary["spent_after"]):
         raise ValueError("budget totals mismatch")
-    _verify_receipts(path, calls)
+    plan = manifest["plan"]
+    if summary["cap"] != plan["cap"]:
+        raise ValueError("budget cap does not match plan cap")
+    if summary["plan_id"] != plan["plan_id"]:
+        raise ValueError("budget plan ID does not match plan ID")
+    unsigned_plan = {key: value for key, value in plan.items() if key != "plan_id"}
+    if digest(canonical(unsigned_plan)) != plan["plan_id"]:
+        raise ValueError("plan ID mismatch")
+    if plan["query"] != manifest["query"]:
+        raise ValueError("plan query does not match manifest query")
+    if plan["planned_pages"] != info["planned_pages"]:
+        raise ValueError("plan planned_pages does not match manifest completeness")
+    if plan["vendor"] != vendor:
+        raise ValueError("plan vendor does not match manifest vendor")
+    if plan["armed"] is not True:
+        raise ValueError("plan is not armed")
+    if plan["offer_amount"] != OFFER_AMOUNT:
+        raise ValueError("plan offer amount does not match offered price")
+    if _verify_receipts(path, calls, summary["plan_id"], manifest["receipts_sha256"]):
+        raise ValueError("failed receipt in complete snapshot")
     return manifest

@@ -52,8 +52,10 @@ def spent(entries):
             if key not in amounts or key in completed:
                 raise ValueError("unexpected payment outcome")
             completed.add(key)
-            if row["amount"] is not None:
-                amounts[key] = row["amount"]
+            charge = row.get("charge_usdc_micros", row.get("amount"))
+            if charge is not None:
+                amounts[key] = (max(amounts[key], charge)
+                                if state == "failed" else charge)
         else:
             raise ValueError("unknown ledger state")
     return sum(amounts.values())

@@ -21,7 +21,7 @@ def read_usdc_micros(*, run=subprocess.run, timeout=30):
         if not isinstance(balance, str):
             raise ValueError("invalid USDC balance")
         amount = Decimal(balance)
-        if not amount.is_finite() or amount < 0 or amount.as_tuple().exponent < -6:
+        if not amount.is_finite() or amount < 0:
             raise ValueError("invalid USDC balance")
         with localcontext() as context:
             context.prec = max(28, len(amount.as_tuple().digits) + 6)

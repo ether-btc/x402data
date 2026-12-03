@@ -25,15 +25,15 @@ def portfolio(balance="2.646392", address=offers.USDC.lower()):
 def test_raw_string_and_object_response():
     raw = '\x1b[32mloading...\x1b[0m\n' + json.dumps(
         {"success": True, "status": 200, "response": ' {"z": 1}\n'})
-    assert pay.decode_response(result(raw.encode())) == (200, b' {"z": 1}\n')
+    assert pay.decode_response(result(raw.encode())) == (200, b' {"z": 1}\n', None)
     raw = json.dumps({"success": True, "status": 503, "response": {"z": 1, "a": "é"}})
-    assert pay.decode_response(result(raw)) == (503, b'{"a":"\\u00e9","z":1}')
+    assert pay.decode_response(result(raw)) == (503, b'{"a":"\\u00e9","z":1}', None)
 
 
 def test_raw_skips_preamble_values():
     raw = ('loading 42 items\n{"message":"starting"}\n'
            '{"success":true,"status":200,"response":"ok"}')
-    assert pay.decode_response(result(raw)) == (200, b"ok")
+    assert pay.decode_response(result(raw)) == (200, b"ok", None)
 
 
 def test_portfolio_trailing_text():
@@ -80,7 +80,6 @@ def test_portfolio_mixed_shapes():
     [{"address": offers.USDC, "token": {"balance": 2}}],
     [{"address": offers.USDC, "token": {"balance": "-1"}}],
     [{"address": offers.USDC, "token": {"balance": "0.0000001"}}],
-    [{"address": offers.USDC, "token": {"balance": "1.0000000"}}],
     [{"address": offers.USDC, "balance": "1"},
      {"address": offers.USDC.lower(), "token": {"balance": "2"}}],
 ])
@@ -164,7 +163,7 @@ def test_live_failure_retains_reservation_and_weekly_cap(tmp_path):
     armed, offer = plan("three")
     with pytest.raises(ValueError, match="weekly fetch limit"):
         cli.fetch(armed, offer, transport, tmp_path, now=NOW)
-    assert len(calls) == 6
+    assert len(calls) == 9
 
 
 def test_live_cli_fetch_and_offer_pin(tmp_path, monkeypatch, capsys):
@@ -175,7 +174,7 @@ def test_live_cli_fetch_and_offer_pin(tmp_path, monkeypatch, capsys):
     def run(argv, **kwargs):
         calls.append(argv)
         if argv[1] == "wallet":
-            return result(portfolio("2.646392" if len(calls) == 1 else "2.643392"))
+            return result(portfolio("2.643392" if len(calls) > 3 else "2.646392"))
         return result(json.dumps({"success": True, "status": 200, "response": BODY.read_text()}))
     pay_transport = pay.live_transport(run=run)
     monkeypatch.setattr(pay, "live_transport", lambda: pay_transport)
@@ -187,4 +186,71 @@ def test_live_cli_fetch_and_offer_pin(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit) as failure:
         cli.main(base)
     assert failure.value.code == 1
-    assert len(calls) == 3
+    assert len(calls) == 4
+ 
+
+def test_precheck_failure_then_success(tmp_path):
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            return result("", 1)
+        if argv[1] == "wallet":
+            return result(portfolio("2.643392" if len(calls) == 5 else "2.646392"))
+        return result(json.dumps({"success": True, "status": 200, "response": BODY.read_text()}))
+    armed, offer = plan()
+    transport = pay.live_transport(run=run)
+    with pytest.raises(ValueError, match="BALANCE_UNREADABLE"):
+        cli.fetch(armed, offer, transport, tmp_path, now=NOW)
+    assert not (tmp_path / "ledger.jsonl").exists()
+    assert not (tmp_path / "snapshots").exists()
+    cli.fetch(armed, offer, transport, tmp_path, now=NOW)
+    with ledger.locked(tmp_path / "ledger.jsonl") as stream:
+        assert cli._weekly_fetches(ledger.rows(stream), NOW) == 1
+
+
+@pytest.mark.parametrize(("claim", "fresh", "failure", "reads"), [
+    ("0.003", 7000, None, 3),
+    (None, 10000, "PAYMENT_REJECTED", 2),
+    ("0.003", 10000, "PAYMENT_REJECTED", 3),
+])
+def test_stale_balance_reconciliation(claim, fresh, failure, reads):
+    balances = iter([10000, 10000, fresh])
+    count = []
+    def read_balance():
+        count.append(1)
+        return next(balances)
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(1)
+        return result(json.dumps({"success": True, "status": 200, "response": "ok",
+                                  "paymentMade": {"amountUsd": claim} if claim else None}))
+    payment = pay.bankr_call("https://example.test", 3000, read_balance=read_balance,
+                             decode_response=pay.decode_response, run=run, sleep=lambda _: None)
+    assert cli._failure(payment, 3000, 3000) == failure
+    assert len(count) == reads
+    assert len(calls) == 1
+
+
+def test_last_result_body_stored(tmp_path):
+    armed, offer = plan()
+    balances = iter([10000, 7000])
+    raw = json.dumps({"success": True, "status": 200, "response": "decoy"}) + "\n" + json.dumps(
+        {"success": True, "status": 200, "response": BODY.read_text(),
+         "paymentMade": {"amountUsd": "0.003"}})
+    def transport(url, limit):
+        return pay.bankr_call(url, limit, read_balance=lambda: next(balances),
+                              decode_response=pay.decode_response, run=lambda *a, **k: result(raw))
+    path = cli.fetch(armed, offer, transport, tmp_path, now=NOW)
+    manifest = json.loads((path / "manifest.json").read_bytes())
+    assert manifest["calls"][0]["body_sha256"] == __import__("hashlib").sha256(BODY.read_bytes()).hexdigest()
+
+
+def test_trailing_zero_balance():
+    assert wallet.read_usdc_micros(run=lambda *a, **k: result(portfolio("2.6463920"))) == 2646392
+
+
+def test_live_requires_explicit_state(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["fetch", "--header", str(HEADER), str(tmp_path / "plan"), "--live"])
+    assert "--live requires an explicit --state" in capsys.readouterr().err

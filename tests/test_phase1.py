@@ -157,7 +157,7 @@ def test_wrapper_uses_balance_delta():
         return b"Paid $99"
 
     result = bankr_call("https://example.test", 3000, read_balance=lambda: next(balances),
-                        decode_response=lambda display: (200, b'{"ok":true}'), run=runner)
+                        decode_response=lambda display: (200, b'{"ok":true}', None), run=runner)
     assert result.amount == 3000
     assert result.body == b'{"ok":true}'
 

@@ -19,6 +19,12 @@ python3 cli.py offers --header tests/fixtures/offer.b64   # works under `bwrap -
 
 Fixture balances are simulated. Live fetches read the Base USDC balance before and after each
 call; spend truth is the balance delta, not Bankr's printed “Paid” text.
+Live fetches require an explicit `--state`. Before acquiring the ledger lock or recording
+a start, a live fetch checks balance readability; failure reports `BALANCE_UNREADABLE`
+without a ledger row, snapshot, or slot. Each paid call still has its own before and
+after reads. If the measured delta is nonpositive but Bankr claims a positive payment,
+the transport waits two seconds and reads the balance once more without another paid
+call. A still-zero delta remains `PAYMENT_REJECTED`; the claim is not spend truth.
 
 ## Phase 1 fixture workflow
 
@@ -71,6 +77,7 @@ Each generated plan has a unique nonce, so a recurring query can be refreshed;
 retrying the same verified published plan is idempotent and uses no extra slot.
 Failed publication may leave hidden staging directories for manual inspection.
 
-Bankr string response bodies are stored as the UTF-8 bytes returned in its JSON result.
+Bankr's last matching result object supplies the response and any `paymentMade.amountUsd`
+claim. Bankr string response bodies are stored as the UTF-8 bytes returned in its JSON result.
 Object response bodies are serialized as canonical JSON; their original vendor byte identity
 is not guaranteed.

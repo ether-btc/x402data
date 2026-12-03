@@ -4,6 +4,21 @@ Standalone x402 (pay-per-call USDC) data-acquisition package. Publishes immutabl
 
 Plan: ~/.hermes/projects/handoffs/x402-avenue-plan-20261202.md
 
+## Status (2026-12-03)
+
+**Phase 1 only — zero spend.** Everything here runs offline against fixtures; `fetch` refuses to
+reach the vendor without `--fixture-body`, and no paid call has been made. The first real snapshot
+(Phase 2) is gated behind an independent review of the live path and has **not** started.
+
+## Tests
+
+```sh
+python3 -m pytest -q          # 21 tests, no network
+python3 cli.py offers --header tests/fixtures/offer.b64   # works under `bwrap --unshare-net`
+```
+
+Spend truth is the on-chain balance delta recorded in the receipt — never the CLI's printed text.
+
 ## Phase 1 fixture workflow
 
 ```sh

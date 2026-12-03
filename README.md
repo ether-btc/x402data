@@ -44,6 +44,10 @@ failure occurred. Neither complete classification promises vendor query coverage
 An invalid pagination chain, an empty continuing page, or a later page with no new
 post IDs degrades the snapshot; overlap with at least one new ID is allowed.
 
+A verified snapshot can legitimately contain zero posts when a paid query returns
+no results. Consumers must treat an empty `posts.jsonl` as a valid empty result,
+not an error.
+
 Fixture fetches default to `.fixture-state` and use simulated balances. The fixture
 challenge is captured from the 402 probe. The search body fixture is a JSON
 reconstruction of one intact post and the pagination fields from the paid call's
@@ -51,9 +55,10 @@ display log. Published gzip files preserve the input fixture bytes exactly.
 
 A fetch uses one of two slots when its `started` row is written, before payment.
 Failed and zero-spend fetches still use a slot. The limit counts starts in the
-rolling seven days through now, including the boundary. Legacy rows with only a
-UTC ISO week are counted when that week is the current ISO week; their exact
-seven-day age cannot be recovered.
+rolling seven days, including the boundary and any future-dated starts (for example
+after a backward clock adjustment). Legacy rows with only a UTC ISO week are
+counted when that week is the current ISO week; their exact seven-day age cannot
+be recovered.
 
 Calls and payment outcomes record `charge_usdc_micros` (a nonnegative conservative
 charge) and `economic_delta_usdc_micros` (balance before minus balance after,

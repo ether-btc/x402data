@@ -503,7 +503,19 @@ def test_rolling_weekly_limit_and_legacy_rows(tmp_path):
         dict(state="started", week=cli._week(NOW)),
         dict(state="started", week=cli._week(NOW - timedelta(days=7))),
     ]
-    assert cli._weekly_fetches(entries, NOW) == 2
+    assert cli._weekly_fetches(entries, NOW) == 3
+
+
+def test_future_starts_consume_weekly_slots(tmp_path):
+    run(tmp_path, "one", [BODY])
+    run(tmp_path, "two", [BODY])
+    with ledger.locked(tmp_path / "ledger.jsonl") as stream:
+        entries = ledger.rows(stream)
+    assert cli._weekly_fetches(entries, NOW - timedelta(hours=1)) == 2
+    armed, offer = plan("three")
+    with pytest.raises(ValueError, match="weekly fetch limit"):
+        cli.fetch(armed, offer, pytest.fail, tmp_path, now=NOW - timedelta(hours=1))
+    assert cli._weekly_fetches(entries, NOW + timedelta(days=7, seconds=1)) == 0
 
 
 def test_replay_rejects_substitute_manifest_and_corrupt_snapshot(tmp_path):
@@ -681,3 +693,18 @@ def test_spent_reconciles_legacy_and_current_rows():
         dict(state="settled", plan_id="current", seq=1, charge_usdc_micros=2500),
     ]
     assert ledger.spent(entries) == 5500
+
+
+@pytest.mark.parametrize("value", [True, 1.5, -500, None])
+@pytest.mark.parametrize("field", ["reserved", "settled", "failed", "legacy"])
+def test_spent_rejects_invalid_amounts(value, field):
+    intent = dict(state="intent", plan_id="p", seq=1, reserved=5000)
+    entries = [intent]
+    if field == "reserved":
+        intent["reserved"] = value
+    else:
+        outcome = dict(state="settled" if field == "legacy" else field, plan_id="p", seq=1)
+        outcome["amount" if field == "legacy" else "charge_usdc_micros"] = value
+        entries.append(outcome)
+    with pytest.raises(ValueError, match="^invalid ledger amount$"):
+        ledger.spent(entries)

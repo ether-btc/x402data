@@ -47,15 +47,19 @@ def spent(entries):
         if state == "intent":
             if key in amounts:
                 raise ValueError("duplicate payment intent")
-            amounts[key] = row["reserved"]
+            reserved = row["reserved"]
+            if type(reserved) is not int or reserved < 0:
+                raise ValueError("invalid ledger amount")
+            amounts[key] = reserved
         elif state in ("settled", "failed"):
             if key not in amounts or key in completed:
                 raise ValueError("unexpected payment outcome")
             completed.add(key)
             charge = row.get("charge_usdc_micros", row.get("amount"))
-            if charge is not None:
-                amounts[key] = (max(amounts[key], charge)
-                                if state == "failed" else charge)
+            if type(charge) is not int or charge < 0:
+                raise ValueError("invalid ledger amount")
+            amounts[key] = (max(amounts[key], charge)
+                            if state == "failed" else charge)
         else:
             raise ValueError("unknown ledger state")
     return sum(amounts.values())

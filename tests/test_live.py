@@ -59,6 +59,37 @@ def test_portfolio_preamble_and_address():
     assert wallet.read_usdc_micros(run=run) == 2646392
 
 
+def test_portfolio_nested_real_shape():
+    entry = {"address": offers.USDC.upper(), "network": "base",
+             "token": {"balance": "2.646392", "balanceUSD": 2.646392,
+                       "bankrDeployed": False, "whitelisted": False,
+                       "userAcquired": True}}
+    raw = json.dumps({"balances": {"base": {"tokenBalances": [entry]}}})
+    assert wallet.read_usdc_micros(run=lambda *a, **k: result(raw)) == 2646392
+
+
+def test_portfolio_mixed_shapes():
+    entries = [{"address": "0xdead", "balance": "100"},
+               {"address": offers.USDC, "token": {"balance": "2.646392"}}]
+    raw = json.dumps({"balances": {"base": {"tokenBalances": entries}}})
+    assert wallet.read_usdc_micros(run=lambda *a, **k: result(raw)) == 2646392
+
+
+@pytest.mark.parametrize("entries", [
+    [{"address": offers.USDC, "token": {}}],
+    [{"address": offers.USDC, "token": {"balance": 2}}],
+    [{"address": offers.USDC, "token": {"balance": "-1"}}],
+    [{"address": offers.USDC, "token": {"balance": "0.0000001"}}],
+    [{"address": offers.USDC, "token": {"balance": "1.0000000"}}],
+    [{"address": offers.USDC, "balance": "1"},
+     {"address": offers.USDC.lower(), "token": {"balance": "2"}}],
+])
+def test_portfolio_invalid_entries(entries):
+    raw = json.dumps({"balances": {"base": {"tokenBalances": entries}}})
+    with pytest.raises(ValueError):
+        wallet.read_usdc_micros(run=lambda *a, **k: result(raw))
+
+
 @pytest.mark.parametrize("raw", [
     portfolio(address="0xdead"), portfolio("-1"), portfolio("not-a-number"),
     portfolio("0.0000001"), portfolio("NaN"), '{"balances":{}}', 'no json',

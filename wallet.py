@@ -17,11 +17,11 @@ def read_usdc_micros(*, run=subprocess.run, timeout=30):
         data, _ = json.JSONDecoder().raw_decode(output, output.index("{"))
         tokens = data["balances"]["base"]["tokenBalances"]
         token, = (entry for entry in tokens if entry["address"].lower() == USDC.lower())
-        balance = token["balance"]
+        balance = token["token"]["balance"] if "token" in token else token["balance"]
         if not isinstance(balance, str):
             raise ValueError("invalid USDC balance")
         amount = Decimal(balance)
-        if not amount.is_finite() or amount < 0:
+        if not amount.is_finite() or amount < 0 or amount.as_tuple().exponent < -6:
             raise ValueError("invalid USDC balance")
         with localcontext() as context:
             context.prec = max(28, len(amount.as_tuple().digits) + 6)

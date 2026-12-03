@@ -403,6 +403,17 @@ def test_missing_pagination_field_and_early_end(tmp_path):
         snapshot.verify(path)
 
 
+def test_verify_accepts_complete_zero_post_snapshot(tmp_path):
+    fixture = tmp_path / "empty.json"
+    fixture.write_text(json.dumps(dict(tweets=[], has_next_page=False, next_cursor="")))
+    path = run(tmp_path, "zero posts", [fixture])
+    manifest = json.loads((path / "manifest.json").read_bytes())
+    assert not manifest["degraded"]
+    assert manifest["completeness"]["classification"] == "exhaustive"
+    assert (path / "posts.jsonl").read_bytes() == b""
+    assert snapshot.verify(path) == manifest
+
+
 def test_all_duplicate_page_fails_fetch_and_forged_verification(tmp_path):
     recorded = json.loads(BODY.read_bytes())
     duplicate = tmp_path / "duplicate.json"

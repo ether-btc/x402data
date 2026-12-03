@@ -14,7 +14,7 @@ def read_usdc_micros(*, run=subprocess.run, timeout=30):
         if result.returncode != 0:
             raise ValueError("portfolio command failed")
         output = result.stdout.decode("utf-8") if isinstance(result.stdout, bytes) else result.stdout
-        data = json.loads(output[output.index("{"):])
+        data, _ = json.JSONDecoder().raw_decode(output, output.index("{"))
         tokens = data["balances"]["base"]["tokenBalances"]
         token, = (entry for entry in tokens if entry["address"].lower() == USDC.lower())
         balance = token["balance"]

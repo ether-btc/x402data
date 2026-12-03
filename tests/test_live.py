@@ -30,6 +30,17 @@ def test_raw_string_and_object_response():
     assert pay.decode_response(result(raw)) == (503, b'{"a":"\\u00e9","z":1}')
 
 
+def test_raw_skips_preamble_values():
+    raw = ('loading 42 items\n{"message":"starting"}\n'
+           '{"success":true,"status":200,"response":"ok"}')
+    assert pay.decode_response(result(raw)) == (200, b"ok")
+
+
+def test_portfolio_trailing_text():
+    raw = portfolio() + "\nportfolio loaded"
+    assert wallet.read_usdc_micros(run=lambda *a, **k: result(raw)) == 2646392
+
+
 @pytest.mark.parametrize("raw", [
     '{"success":false,"status":200,"response":"ok"}',
     '{"success":true,"status":true,"response":"ok"}',

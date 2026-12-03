@@ -20,7 +20,7 @@ class Payment:
 
 
 def decode_response(result):
-    """Decode the first stdout JSON value; object bodies lack original byte identity."""
+    """Decode the first Bankr result; object bodies lack original byte identity."""
     if result.returncode != 0:
         raise ValueError("bankr call failed")
     try:
@@ -28,15 +28,18 @@ def decode_response(result):
         text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
         decoder = json.JSONDecoder()
         for index in range(len(text)):
+            if text[index] != "{":
+                continue
             try:
                 value, _ = decoder.raw_decode(text, index)
-                break
             except json.JSONDecodeError:
                 continue
+            if (isinstance(value, dict) and type(value.get("success")) is bool
+                    and type(value.get("status")) is int):
+                break
         else:
             raise ValueError("no JSON value in bankr output")
-        if (not isinstance(value, dict) or value.get("success") is not True
-                or type(value.get("status")) is not int):
+        if value["success"] is not True:
             raise ValueError("invalid or unsuccessful bankr result")
         body = value["response"]
         if isinstance(body, str):

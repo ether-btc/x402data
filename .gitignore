@@ -2,5 +2,6 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.pytest-tmp/
 .fixture-state/
 snapshots/.tmp/

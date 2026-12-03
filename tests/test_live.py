@@ -189,6 +189,23 @@ def test_live_cli_fetch_and_offer_pin(tmp_path, monkeypatch, capsys):
     assert len(calls) == 4
  
 
+def test_replay_skips_failing_precheck(tmp_path):
+    armed, offer = plan()
+    published = cli.fetch(armed, offer, cli.fixture_transport([BODY], offer.amount),
+                          tmp_path, now=NOW)
+    journal = (tmp_path / "ledger.jsonl").read_bytes()
+
+    def failing_precheck():
+        raise ValueError("balance unavailable")
+
+    def transport(*args):
+        pytest.fail("replay must not call transport")
+
+    transport.precheck = failing_precheck
+    assert cli.fetch(armed, offer, transport, tmp_path, now=NOW) == published
+    assert (tmp_path / "ledger.jsonl").read_bytes() == journal
+
+
 def test_precheck_failure_then_success(tmp_path):
     calls = []
     def run(argv, **kwargs):

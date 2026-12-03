@@ -92,6 +92,9 @@ def fetch(plan, offer, transport, root, *, now=None):
     now = now.astimezone(timezone.utc)
     plan_id = plan["plan_id"]
     state = Path(root)
+    published = snapshot.existing(state / "snapshots", plan_id, plan)
+    if published is not None:
+        return published
     precheck = getattr(transport, "precheck", None)
     if precheck is not None:
         try:

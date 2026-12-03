@@ -58,7 +58,7 @@ def _weekly_fetches(entries, now):
             continue
         if "started_at" in row:
             started = datetime.fromisoformat(row["started_at"])
-            if cutoff <= started <= now:
+            if cutoff <= started:
                 count += 1
         elif row["week"] == _week(now):
             count += 1

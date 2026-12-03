@@ -1,4 +1,4 @@
-"""Offline P1 command line and reserve-before-pay fetch orchestration."""
+"""Command line and reserve-before-pay fetch orchestration."""
 import argparse
 import json
 from datetime import datetime, timedelta, timezone
@@ -9,6 +9,7 @@ import budget
 import ledger
 import offers
 import snapshot
+import pay
 from offers import OFFER_PIN
 from pay import Payment
 from sources import x_search
@@ -212,10 +213,12 @@ def main(argv=None):
     planner.add_argument("--arm", action="store_true")
     fetcher = commands.choices["fetch"]
     fetcher.add_argument("plan", type=Path)
-    fetcher.add_argument("--fixture-body", action="append", type=Path, required=True)
     commands.add_parser("verify").add_argument("snapshot", type=Path)
     commands.add_parser("ls")
     commands.add_parser("budget")
+    transport = fetcher.add_mutually_exclusive_group(required=True)
+    transport.add_argument("--fixture-body", action="append", type=Path)
+    transport.add_argument("--live", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.verb in ("offers", "plan", "fetch"):
@@ -227,7 +230,9 @@ def main(argv=None):
             result = make_plan(args.query, args.pages, cap, offer, args.arm)
         elif args.verb == "fetch":
             plan = json.loads(args.plan.read_bytes())
-            path = fetch(plan, offer, fixture_transport(args.fixture_body, offer.amount), args.state)
+            transport = pay.live_transport() if args.live else fixture_transport(
+                args.fixture_body, offer.amount)
+            path = fetch(plan, offer, transport, args.state)
             print(path)
             return int(json.loads((path / "manifest.json").read_bytes())["degraded"])
         elif args.verb == "verify":

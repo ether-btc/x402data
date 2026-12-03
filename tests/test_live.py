@@ -1,0 +1,148 @@
+import json
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import cli
+import ledger
+import offers
+import pay
+import wallet
+from test_phase1 import BODY, HEADER, NOW, plan
+
+
+def result(stdout, code=0):
+    return SimpleNamespace(stdout=stdout, returncode=code)
+
+
+def portfolio(balance="2.646392", address=offers.USDC.lower()):
+    return "loading...\n" + json.dumps({"balances": {"base": {"tokenBalances": [
+        {"address": address, "balance": balance}]}}})
+
+
+def test_raw_string_and_object_response():
+    raw = '\x1b[32mloading...\x1b[0m\n' + json.dumps(
+        {"success": True, "status": 200, "response": ' {"z": 1}\n'})
+    assert pay.decode_response(result(raw.encode())) == (200, b' {"z": 1}\n')
+    raw = json.dumps({"success": True, "status": 503, "response": {"z": 1, "a": "é"}})
+    assert pay.decode_response(result(raw)) == (503, b'{"a":"\\u00e9","z":1}')
+
+
+@pytest.mark.parametrize("raw", [
+    '{"success":false,"status":200,"response":"ok"}',
+    '{"success":true,"status":true,"response":"ok"}',
+    'not json',
+])
+def test_raw_failure(raw):
+    with pytest.raises(ValueError):
+        pay.decode_response(result(raw))
+
+
+def test_portfolio_preamble_and_address():
+    def run(argv, **kwargs):
+        assert argv == ["bankr", "wallet", "portfolio", "--json"]
+        assert kwargs["timeout"] == 30
+        return result(portfolio().encode())
+    assert wallet.read_usdc_micros(run=run) == 2646392
+
+
+@pytest.mark.parametrize("raw", [
+    portfolio(address="0xdead"), portfolio("-1"), portfolio("not-a-number"),
+    portfolio("0.0000001"), portfolio("NaN"), '{"balances":{}}', 'no json',
+])
+def test_portfolio_invalid(raw):
+    with pytest.raises(ValueError):
+        wallet.read_usdc_micros(run=lambda *a, **k: result(raw))
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_portfolio_command_failure(timeout):
+    def run(*args, **kwargs):
+        if timeout:
+            raise subprocess.TimeoutExpired(args[0], 30)
+        return result(portfolio(), 1)
+    with pytest.raises(ValueError):
+        wallet.read_usdc_micros(run=run)
+
+
+def test_live_transport_argv_and_balance_delta():
+    calls = []
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if argv[1] == "wallet":
+            return result(portfolio("2.646392" if len(calls) == 1 else "2.643392"))
+        return result(json.dumps({"success": True, "status": 200,
+                                  "response": BODY.read_text(),
+                                  "paymentMade": {"amountUsd": "99", "network": "base"}}))
+    payment = pay.live_transport(run=run)("https://example.test", 3000)
+    assert calls[1][0] == ["bankr", "x402", "call", "https://example.test", "-X", "GET",
+                           "--max-payment", "0.003000", "-y", "--raw"]
+    assert calls[1][1] == {"capture_output": True, "check": False, "timeout": 120}
+    assert payment.amount == 3000
+    assert payment.body == BODY.read_bytes()
+    assert len(calls) == 3
+
+
+def test_live_cli_refuses_mixed_and_unarmed(tmp_path, capsys, monkeypatch):
+    draft, _ = plan(armed=False)
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(draft))
+    monkeypatch.setattr(pay, "live_transport", lambda: lambda *args: pytest.fail("paid call"))
+    base = ["--state", str(tmp_path / "state"), "fetch", "--header", str(HEADER), str(path)]
+    with pytest.raises(SystemExit) as mixed:
+        cli.main(base + ["--live", "--fixture-body", str(BODY)])
+    assert mixed.value.code == 2
+    with pytest.raises(SystemExit) as unarmed:
+        cli.main(base + ["--live"])
+    assert unarmed.value.code == 1
+    assert "unarmed" in capsys.readouterr().err
+    assert not (tmp_path / "state").exists()
+
+
+def test_live_failure_retains_reservation_and_weekly_cap(tmp_path):
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if argv[1] == "wallet":
+            return result(portfolio())
+        return result('{"success":false,"status":500,"response":"error"}')
+    transport = pay.live_transport(run=run)
+    for query in ("one", "two"):
+        armed, offer = plan(query)
+        path = cli.fetch(armed, offer, transport, tmp_path, now=NOW)
+        manifest = json.loads((path / "manifest.json").read_bytes())
+        assert manifest["degraded"]
+        receipt = json.loads((path / "receipts/payments.jsonl").read_text().splitlines()[-1])
+        assert receipt["economic_delta_usdc_micros"] is None
+        assert receipt["charge_usdc_micros"] == 3000
+    with ledger.locked(tmp_path / "ledger.jsonl") as stream:
+        assert ledger.spent(ledger.rows(stream)) == 6000
+    armed, offer = plan("three")
+    with pytest.raises(ValueError, match="weekly fetch limit"):
+        cli.fetch(armed, offer, transport, tmp_path, now=NOW)
+    assert len(calls) == 6
+
+
+def test_live_cli_fetch_and_offer_pin(tmp_path, monkeypatch, capsys):
+    armed, offer = plan()
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(armed))
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if argv[1] == "wallet":
+            return result(portfolio("2.646392" if len(calls) == 1 else "2.643392"))
+        return result(json.dumps({"success": True, "status": 200, "response": BODY.read_text()}))
+    pay_transport = pay.live_transport(run=run)
+    monkeypatch.setattr(pay, "live_transport", lambda: pay_transport)
+    base = ["--state", str(tmp_path / "state"), "fetch", "--header", str(HEADER), str(path), "--live"]
+    assert cli.main(base) == 0
+    assert (tmp_path / "state") in Path(capsys.readouterr().out.strip()).parents
+    altered = {**armed, "offer_amount": offer.amount + 1}
+    path.write_text(json.dumps(altered))
+    with pytest.raises(SystemExit) as failure:
+        cli.main(base)
+    assert failure.value.code == 1
+    assert len(calls) == 3

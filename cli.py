@@ -1,4 +1,4 @@
-"""Offline P1 command line and reserve-before-pay fetch orchestration."""
+"""Command line and reserve-before-pay fetch orchestration."""
 import argparse
 import json
 from datetime import datetime, timedelta, timezone
@@ -9,6 +9,7 @@ import budget
 import ledger
 import offers
 import snapshot
+import pay
 from offers import OFFER_PIN
 from pay import Payment
 from sources import x_search
@@ -91,6 +92,15 @@ def fetch(plan, offer, transport, root, *, now=None):
     now = now.astimezone(timezone.utc)
     plan_id = plan["plan_id"]
     state = Path(root)
+    published = snapshot.existing(state / "snapshots", plan_id, plan)
+    if published is not None:
+        return published
+    precheck = getattr(transport, "precheck", None)
+    if precheck is not None:
+        try:
+            precheck()
+        except Exception as exc:
+            raise ValueError("BALANCE_UNREADABLE: unable to read Base USDC balance") from exc
     with ledger.locked(state / "ledger.jsonl") as stream:
         published = snapshot.existing(state / "snapshots", plan_id, plan)
         if published is not None:
@@ -201,7 +211,7 @@ def fixture_transport(paths, price):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state", type=Path, default=ROOT / ".fixture-state")
+    parser.add_argument("--state", type=Path)
     commands = parser.add_subparsers(dest="verb", required=True)
     for name in ("offers", "plan", "fetch"):
         commands.add_parser(name).add_argument("--header", type=Path, required=True)
@@ -212,11 +222,17 @@ def main(argv=None):
     planner.add_argument("--arm", action="store_true")
     fetcher = commands.choices["fetch"]
     fetcher.add_argument("plan", type=Path)
-    fetcher.add_argument("--fixture-body", action="append", type=Path, required=True)
     commands.add_parser("verify").add_argument("snapshot", type=Path)
     commands.add_parser("ls")
     commands.add_parser("budget")
+    transport = fetcher.add_mutually_exclusive_group(required=True)
+    transport.add_argument("--fixture-body", action="append", type=Path)
+    transport.add_argument("--live", action="store_true")
     args = parser.parse_args(argv)
+    if args.verb == "fetch" and args.live and args.state is None:
+        parser.error("--live requires an explicit --state")
+    if args.state is None:
+        args.state = ROOT / ".fixture-state"
     try:
         if args.verb in ("offers", "plan", "fetch"):
             offer = read_offer(args.header)
@@ -227,7 +243,9 @@ def main(argv=None):
             result = make_plan(args.query, args.pages, cap, offer, args.arm)
         elif args.verb == "fetch":
             plan = json.loads(args.plan.read_bytes())
-            path = fetch(plan, offer, fixture_transport(args.fixture_body, offer.amount), args.state)
+            transport = pay.live_transport() if args.live else fixture_transport(
+                args.fixture_body, offer.amount)
+            path = fetch(plan, offer, transport, args.state)
             print(path)
             return int(json.loads((path / "manifest.json").read_bytes())["degraded"])
         elif args.verb == "verify":

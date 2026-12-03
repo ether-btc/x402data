@@ -153,11 +153,11 @@ def test_wrapper_uses_balance_delta():
     balances = iter([10000, 7000])
     def runner(argv, **kwargs):
         assert argv == ["bankr", "x402", "call", "https://example.test",
-                        "--max-payment", "0.003000"]
+                        "-X", "GET", "--max-payment", "0.003000", "-y", "--raw"]
         return b"Paid $99"
 
     result = bankr_call("https://example.test", 3000, read_balance=lambda: next(balances),
-                        decode_response=lambda display: (200, b'{"ok":true}'), run=runner)
+                        decode_response=lambda display: (200, b'{"ok":true}', None), run=runner)
     assert result.amount == 3000
     assert result.body == b'{"ok":true}'
 

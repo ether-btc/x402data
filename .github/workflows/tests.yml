@@ -15,6 +15,8 @@ jobs:
       # Deliberately a FRESH clone with no pre-created cache: the suite must pass on
       # its first run in a clean checkout. A `--basetemp` nested under a directory
       # that does not exist yet used to fail all 17 fixture-based tests exactly here.
+      - name: install test runner
+        run: python3 -m pip install -r requirements-dev.txt
       - name: pytest (fresh checkout, first run)
         run: |
           test ! -d .pytest_cache

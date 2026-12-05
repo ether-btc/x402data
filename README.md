@@ -86,3 +86,15 @@ Bankr's last matching result object supplies the response and any `paymentMade.a
 claim. Bankr string response bodies are stored as the UTF-8 bytes returned in its JSON result.
 Object response bodies are serialized as canonical JSON; their original vendor byte identity
 is not guaranteed.
+
+## Offline snapshot audit
+
+```sh
+python3 -B cli.py audit SNAPSHOT_DIR --expected-id SHA256
+```
+
+Use an operator-controlled immutable schema-2 export and obtain the expected
+snapshot ID separately. The audit prints JSON with integrity and post-time
+metadata. Exit 2 reports `availability_unproven` or `empty`. Exit 1 reports
+invalid input, an integrity failure or an unusable post timestamp. Every audit
+result is ineligible. See the [audit contract and research roadmap](docs/X402-RESEARCH-PLAN.md).

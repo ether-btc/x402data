@@ -719,3 +719,169 @@ def test_spent_rejects_invalid_amounts(value, field):
         entries.append(outcome)
     with pytest.raises(ValueError, match="^invalid ledger amount$"):
         ledger.spent(entries)
+
+
+def audit_result(path, capsys, expected_id=None):
+    status = cli.main(["audit", str(path), "--expected-id",
+                       path.name if expected_id is None else expected_id])
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    report = json.loads(captured.out)
+    assert report["eligibility"] is False
+    return status, report, captured.out
+
+
+def test_audit_recorded_fixture_is_deterministic_and_offline(tmp_path, capsys, monkeypatch):
+    import socket
+    import subprocess
+
+    path = run(tmp_path, "recorded", [BODY])
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("audit attempted an operation outside the snapshot")
+
+    original_open = Path.open
+
+    def snapshot_read(file, mode="r", *args, **kwargs):
+        assert file.is_relative_to(path)
+        assert mode == "rb"
+        return original_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(cli, "policy", forbidden)
+    monkeypatch.setattr(Path, "open", snapshot_read)
+    monkeypatch.setattr(socket, "socket", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    status, report, raw = audit_result(path, capsys)
+    assert audit_result(path, capsys) == (status, report, raw)
+    assert status == 2
+    assert report == dict(snapshot_id=path.name, query="recorded",
+                          classification="bounded", posts_count=1,
+                          posts_sha256=snapshot.verify(path)["posts_sha256"],
+                          first_post_at="2026-12-02T16:00:38+00:00",
+                          last_post_at="2026-12-02T16:00:38+00:00",
+                          eligibility=False, integrity="verified",
+                          reason="availability_unproven", profitability_claim=False,
+                          score_provenance="not_assessed", vendor_authorship="not_proven",
+                          complete_coverage="not_proven")
+
+
+def test_audit_fabricated_matching_id_is_ineligible(tmp_path, capsys):
+    recorded = json.loads(BODY.read_bytes())
+    original = recorded["tweets"][0]
+    fixture = tmp_path / "fabricated.json"
+    fixture.write_text(json.dumps(dict(
+        tweets=[dict(original, id="a", createdAt="Thu Dec 03 01:00:00 +0200 2026"),
+                dict(original, id="z", createdAt="Mon Nov 30 23:00:00 -0200 2026")],
+        has_next_page=False, next_cursor="")))
+    path = run(tmp_path, "fabricated query", [fixture])
+    assert snapshot.verify(path)["snapshot_id"] == path.name
+    status, report, _ = audit_result(path, capsys)
+    assert status == 2
+    assert report["integrity"] == "verified"
+    assert report["reason"] == "availability_unproven"
+    assert report["classification"] == "exhaustive"
+    assert report["posts_count"] == 2
+    assert report["first_post_at"] == "2026-12-01T01:00:00+00:00"
+    assert report["last_post_at"] == "2026-12-02T23:00:00+00:00"
+
+
+def test_audit_empty(tmp_path, capsys):
+    fixture = tmp_path / "empty.json"
+    fixture.write_text(json.dumps(dict(tweets=[], has_next_page=False, next_cursor="")))
+    path = run(tmp_path, "empty query", [fixture])
+    status, report, _ = audit_result(path, capsys)
+    assert status == 2
+    assert report["reason"] == "empty"
+    assert report["classification"] == "exhaustive"
+    assert report["posts_count"] == 0
+    assert report["first_post_at"] is report["last_post_at"] is None
+
+
+@pytest.mark.parametrize("value", [None, 42, "not a date", "Wed Dec 02 16:00:38 2026",
+                                   "Wed Dec 02 16:00:38 +0060 2026"])
+def test_audit_invalid_or_missing_timestamp(tmp_path, capsys, value):
+    body = json.loads(BODY.read_bytes())
+    if value is None:
+        del body["tweets"][0]["createdAt"]
+    else:
+        body["tweets"][0]["createdAt"] = value
+    fixture = tmp_path / "invalid-time.json"
+    fixture.write_text(json.dumps(body))
+    path = run(tmp_path, "timestamp check", [fixture])
+    status, report, _ = audit_result(path, capsys)
+    assert status == 1
+    assert report["integrity"] == "verified"
+    assert report["reason"] == "invalid_post_timestamp"
+    assert report["posts_count"] == 1
+    assert report["first_post_at"] is report["last_post_at"] is None
+
+
+@pytest.mark.parametrize("artifact,data", [
+    ("raw/call-001.json.gz", b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\x07"),
+    ("posts.jsonl", b"{}\n"),
+    ("receipts/payments.jsonl", b"{}\n"),
+])
+def test_audit_tamper(tmp_path, capsys, artifact, data):
+    path = run(tmp_path, "tamper check", [BODY])
+    (path / artifact).write_bytes(data)
+    status, report, raw = audit_result(path, capsys)
+    assert status == 1
+    assert report["reason"] == "snapshot_verification_failed"
+    assert audit_result(path, capsys) == (status, report, raw)
+
+
+def test_audit_invalid_schema_and_expected_id(tmp_path, capsys):
+    path = run(tmp_path, "schema check", [BODY])
+    for expected_id, reason in [("bad-id", "invalid_expected_id"),
+                                ("0" * 64, "snapshot_id_mismatch")]:
+        status, report, _ = audit_result(path, capsys, expected_id)
+        assert (status, report["reason"]) == (1, reason)
+
+    manifest = snapshot.verify(path)
+    del manifest["snapshot_id"]
+    manifest["schema_version"] = 1
+    posts, _ = cli.x_search.page(BODY.read_bytes())
+    old_path = snapshot.publish(tmp_path / "old", "2026-12-02", manifest, posts,
+                                [BODY.read_bytes()], [])
+    status, report, _ = audit_result(old_path, capsys)
+    assert (status, report["reason"]) == (1, "snapshot_verification_failed")
+
+
+@pytest.mark.parametrize("extra", [[], ["--expected-id", "0" * 64,
+                                        "--decision-at", "2026-12-04T00:00:00Z"]])
+def test_audit_invalid_arguments(capsys, extra):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["audit", "snapshot", *extra])
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert json.loads(captured.out)["reason"] == "invalid_arguments"
+
+
+@pytest.mark.parametrize("violation", ["ancestor", "artifact", "fifo", "date", "leaf"])
+def test_audit_rejects_unsuitable_static_paths(tmp_path, capsys, violation):
+    import os
+
+    root = tmp_path / "export"
+    path = run(root, "path check", [BODY])
+    expected_id = path.name
+    if violation == "ancestor":
+        alias = tmp_path / "alias"
+        alias.symlink_to(root, target_is_directory=True)
+        path = alias / path.relative_to(root)
+    elif violation in ("artifact", "fifo"):
+        artifact = path / "posts.jsonl"
+        moved = artifact.rename(tmp_path / "moved")
+        if violation == "artifact":
+            artifact.symlink_to(moved)
+        else:
+            os.mkfifo(artifact)
+    elif violation == "date":
+        parent = path.parent.rename(path.parent.with_name("2026-02-30"))
+        path = parent / expected_id
+    else:
+        path = path.rename(path.with_name("f" * 64))
+
+    status, report, _ = audit_result(path, capsys, expected_id)
+    reason = "snapshot_id_mismatch" if violation == "leaf" else "invalid_snapshot_path"
+    assert (status, report["reason"]) == (1, reason)

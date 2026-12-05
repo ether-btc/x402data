@@ -3,9 +3,12 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import tempfile
 import zlib
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from ledger import sync_directory
@@ -230,3 +233,79 @@ def verify(path):
     if _verify_receipts(path, calls, summary["plan_id"], manifest["receipts_sha256"]):
         raise ValueError("failed receipt in complete snapshot")
     return manifest
+
+
+_POST_TIME = re.compile(
+    r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) "
+    r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
+    r"([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) "
+    r"([+-])([0-9]{2})([0-9]{2}) ([0-9]{4})"
+)
+
+
+def _post_time(value):
+    match = _POST_TIME.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        raise ValueError("invalid post timestamp")
+    month, day, hour, minute, second, sign, offset_hour, offset_minute, year = match.groups()
+    month_number = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug",
+                    "Sep", "Oct", "Nov", "Dec").index(month) + 1
+    if int(offset_hour) > 23 or int(offset_minute) > 59:
+        raise ValueError("invalid UTC offset")
+    offset = timedelta(hours=int(offset_hour), minutes=int(offset_minute))
+    zone = timezone(offset if sign == "+" else -offset)
+    return datetime(int(year), month_number, int(day), int(hour), int(minute),
+                    int(second), tzinfo=zone).astimezone(timezone.utc)
+
+
+def audit(path, expected_id):
+    """Audit an operator-controlled, immutable schema-2 snapshot export."""
+    report = dict(eligibility=False, integrity="unverified",
+                  profitability_claim=False, score_provenance="not_assessed",
+                  vendor_authorship="not_proven", complete_coverage="not_proven")
+    if re.fullmatch(r"[0-9a-f]{64}", expected_id) is None:
+        return {**report, "reason": "invalid_expected_id"}, 1
+    path = Path(path).absolute()
+    if path.name != expected_id:
+        return {**report, "reason": "snapshot_id_mismatch"}, 1
+    try:
+        day = path.parent.name
+        if (".." in path.parts or path.parent.parent.name != "x_search"
+                or date.fromisoformat(day).isoformat() != day):
+            raise ValueError("invalid snapshot layout")
+        # These checks catch unsuitable static exports. The operator must keep
+        # the entire path and its contents immutable throughout the audit.
+        for directory in (*reversed(path.parents), path, path / "raw", path / "receipts"):
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                raise ValueError("expected a directory")
+        artifacts = [path / "manifest.json", path / "posts.jsonl",
+                     path / "receipts/payments.jsonl", *(path / "raw").iterdir()]
+        if any(not stat.S_ISREG(artifact.lstat().st_mode) for artifact in artifacts):
+            raise ValueError("expected regular snapshot artifacts")
+    except (OSError, ValueError):
+        return {**report, "reason": "invalid_snapshot_path"}, 1
+
+    try:
+        manifest = verify(path)
+        if manifest["snapshot_id"] != expected_id:
+            return {**report, "reason": "snapshot_id_mismatch"}, 1
+        raw_posts = (path / "posts.jsonl").read_bytes()
+        if digest(raw_posts) != manifest["posts_sha256"]:
+            raise ValueError("posts hash mismatch")
+        posts = [json.loads(row) for row in raw_posts.splitlines()]
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError,
+            EOFError, OverflowError, RecursionError, zlib.error):
+        return {**report, "reason": "snapshot_verification_failed"}, 1
+
+    report.update(integrity="verified", snapshot_id=manifest["snapshot_id"],
+                  query=manifest["query"], classification=manifest["completeness"]["classification"],
+                  posts_count=len(posts), posts_sha256=manifest["posts_sha256"],
+                  first_post_at=None, last_post_at=None)
+    if not posts:
+        return {**report, "reason": "empty"}, 2
+    try:
+        times = [_post_time(post.get("createdAt")) for post in posts]
+    except (ValueError, OverflowError):
+        return {**report, "reason": "invalid_post_timestamp"}, 1
+    report.update(first_post_at=min(times).isoformat(), last_post_at=max(times).isoformat())
+    return {**report, "reason": "availability_unproven"}, 2

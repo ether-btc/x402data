@@ -1,6 +1,7 @@
 """Command line and reserve-before-pay fetch orchestration."""
 import argparse
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -9,9 +10,7 @@ import budget
 import ledger
 import offers
 import snapshot
-import pay
 from offers import OFFER_PIN
-from pay import Payment
 from sources import x_search
 
 ROOT = Path(__file__).resolve().parent
@@ -192,6 +191,8 @@ def fetch(plan, offer, transport, root, *, now=None):
 
 
 def fixture_transport(paths, price):
+    from pay import Payment
+
     pages = iter(paths)
     balance = len(paths) * price
 
@@ -209,8 +210,30 @@ def fixture_transport(paths, price):
     return call
 
 
+class _AuditParser(argparse.ArgumentParser):
+    def error(self, message):
+        print(snapshot.canonical(dict(eligibility=False, integrity="unverified",
+                                      reason="invalid_arguments", error=message)).decode())
+        raise SystemExit(1)
+
+
+def _audit_main(argv):
+    parser = _AuditParser(prog="cli.py audit", allow_abbrev=False,
+                          description="Audit an immutable local schema-2 snapshot.")
+    parser.add_argument("snapshot", type=Path)
+    parser.add_argument("--expected-id", required=True)
+    args = parser.parse_args(argv)
+    result, status = snapshot.audit(args.snapshot, args.expected_id)
+    print(snapshot.canonical(result).decode())
+    return status
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "audit":
+        return _audit_main(argv[1:])
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog="Offline audit: cli.py audit SNAPSHOT --expected-id SHA256")
     parser.add_argument("--state", type=Path)
     commands = parser.add_subparsers(dest="verb", required=True)
     for name in ("offers", "plan", "fetch"):
@@ -243,8 +266,12 @@ def main(argv=None):
             result = make_plan(args.query, args.pages, cap, offer, args.arm)
         elif args.verb == "fetch":
             plan = json.loads(args.plan.read_bytes())
-            transport = pay.live_transport() if args.live else fixture_transport(
-                args.fixture_body, offer.amount)
+            if args.live:
+                from pay import live_transport
+
+                transport = live_transport()
+            else:
+                transport = fixture_transport(args.fixture_body, offer.amount)
             path = fetch(plan, offer, transport, args.state)
             print(path)
             return int(json.loads((path / "manifest.json").read_bytes())["degraded"])

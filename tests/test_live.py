@@ -209,6 +209,23 @@ def test_live_transport_pauses_between_calls_only():
     assert events == one + [15] + one + [15] + one
 
 
+def test_transport_reason_survives_odd_output(tmp_path, monkeypatch):
+    import io
+    def run(argv, **kwargs):
+        if argv[1] == "wallet":
+            return result(portfolio())
+        return SimpleNamespace(stdout="", stderr=b"\xff\xfe error \xc3\xb6", returncode=1)
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict")
+    monkeypatch.setattr("sys.stderr", stream)
+    armed, offer = xplan()
+    path = cli.fetch(armed, offer, pay.live_transport(run=run), tmp_path, now=NOW)
+    assert json.loads((path / "manifest.json").read_bytes())["degraded"]
+    stream.flush()
+    text = stream.buffer.getvalue().decode("ascii")
+    assert text.startswith("page 1 transport failed: ValueError: ")
+    assert r"\ufffd" in text and r"\xf6" in text
+
+
 @pytest.mark.parametrize(("reply", "code", "stderr", "expected"), [
     ("", 1, "\x1b[31mAPI error (502): upstream gone\x1b[0m", "rc=1 API error (502): upstream gone"),
     ("no stderr text", 3, "", "rc=3 no stderr text"),

@@ -56,7 +56,7 @@ def decode_response(result):
             raise ValueError("no JSON value in bankr output")
         if value["success"] is not True:
             raise ValueError(f"invalid or unsuccessful bankr result: status={value['status']} "
-                             f"{_tail(json.dumps(value))}")
+                             f"{_tail(json.dumps(value, ensure_ascii=True))}")
         body = value["response"]
         if isinstance(body, str):
             body = body.encode("utf-8")

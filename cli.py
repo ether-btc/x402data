@@ -1,6 +1,7 @@
 """Command line and reserve-before-pay fetch orchestration."""
 import argparse
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -145,8 +146,13 @@ def fetch(plan, offer, transport, root, *, now=None):
                 payment = transport(url, limit)
             except offers.RouteDead:
                 failure, amount = "ROUTE_DEAD", 0
-            except Exception:
+            except Exception as exc:
                 failure, amount = "ROUTE_DEAD", None
+                detail = f"{type(exc).__name__}: {exc}".encode("unicode_escape").decode("ascii")
+                try:
+                    print(f"page {seq} transport failed: {detail}", file=sys.stderr)
+                except (OSError, ValueError):
+                    pass
             else:
                 amount = max(0, payment.amount)
                 failure = _failure(payment, offer.amount, limit)

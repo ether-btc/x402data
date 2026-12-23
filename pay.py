@@ -21,10 +21,18 @@ class Payment:
         return self.balance_before - self.balance_after
 
 
+def _tail(value, size=300):
+    """Printable end of a Bankr output stream, for error messages only."""
+    text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value or "")
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    return " ".join(text.split())[-size:]
+
+
 def decode_response(result):
     """Decode the last Bankr result; object bodies lack original byte identity."""
     if result.returncode != 0:
-        raise ValueError("bankr call failed")
+        tail = _tail(getattr(result, "stderr", "")) or _tail(getattr(result, "stdout", ""))
+        raise ValueError(f"bankr call failed: rc={result.returncode} {tail}")
     try:
         text = result.stdout.decode("utf-8") if isinstance(result.stdout, bytes) else result.stdout
         text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
@@ -47,7 +55,10 @@ def decode_response(result):
         if value is None:
             raise ValueError("no JSON value in bankr output")
         if value["success"] is not True:
-            raise ValueError("invalid or unsuccessful bankr result")
+            response = value.get("response")
+            shown = _tail(response) if isinstance(response, str) else type(response).__name__
+            raise ValueError(f"invalid or unsuccessful bankr result: status={value['status']} "
+                             f"response={shown}")
         body = value["response"]
         if isinstance(body, str):
             body = body.encode("utf-8")
@@ -87,12 +98,23 @@ def bankr_call(url, limit, *, read_balance, decode_response, run=subprocess.run,
     return Payment(body, status, before, after)
 
 
-def live_transport(*, run=subprocess.run, timeout=120, balance_timeout=30):
-    """Build a single-attempt Bankr transport; runner injection supports offline tests."""
+def live_transport(*, run=subprocess.run, timeout=120, balance_timeout=30, pause=15,
+                   sleep=time.sleep):
+    """Build a single-attempt Bankr transport; runner injection supports offline tests.
+
+    Waits `pause` seconds before every call after the first. On 2026-12-23 a second payment sent
+    seconds after the first failed uncharged; the same page succeeded later. Cause unproven.
+    """
+    used = False
+
     def precheck():
         return read_usdc_micros(run=run, timeout=balance_timeout)
 
     def call(url, limit):
+        nonlocal used
+        if used:
+            sleep(pause)
+        used = True
         return bankr_call(url, limit, read_balance=precheck,
                           decode_response=decode_response, run=run, timeout=timeout)
     call.precheck = precheck

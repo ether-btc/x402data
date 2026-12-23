@@ -196,6 +196,74 @@ def test_live_cli_never_builds_transport_for_odd_vendor(
     assert not state.exists()
 
 
+def test_live_transport_pauses_between_calls_only():
+    events = []
+    def run(argv, **kwargs):
+        events.append(argv[1])
+        return result(portfolio() if argv[1] == "wallet" else
+                      json.dumps({"success": True, "status": 200, "response": "{}"}))
+    transport = pay.live_transport(run=run, sleep=lambda seconds: events.append(seconds))
+    for _ in range(3):
+        transport("https://example.invalid", 8000)
+    one = ["wallet", "x402", "wallet"]
+    assert events == one + [15] + one + [15] + one
+
+
+def test_transport_reason_survives_odd_output(tmp_path, monkeypatch):
+    import io
+    def run(argv, **kwargs):
+        if argv[1] == "wallet":
+            return result(portfolio())
+        return SimpleNamespace(stdout="", stderr=b"\xff\xfe error \xc3\xb6", returncode=1)
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict")
+    monkeypatch.setattr("sys.stderr", stream)
+    armed, offer = xplan()
+    path = cli.fetch(armed, offer, pay.live_transport(run=run), tmp_path, now=NOW)
+    assert json.loads((path / "manifest.json").read_bytes())["degraded"]
+    stream.flush()
+    text = stream.buffer.getvalue().decode("ascii")
+    assert text.startswith("page 1 transport failed: ValueError: ")
+    assert r"\ufffd" in text and r"\xf6" in text
+
+
+def test_transport_reason_broken_stderr_still_records_failure(tmp_path, monkeypatch):
+    import io
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    stream.close()
+    monkeypatch.setattr("sys.stderr", stream)
+    def run(argv, **kwargs):
+        if argv[1] == "wallet":
+            return result(portfolio())
+        return SimpleNamespace(stdout="", stderr="boom", returncode=1)
+    armed, offer = xplan()
+    path = cli.fetch(armed, offer, pay.live_transport(run=run), tmp_path, now=NOW)
+    manifest = json.loads((path / "manifest.json").read_bytes())
+    assert manifest["degraded"] and "calls" in manifest
+
+
+def test_decode_response_missing_streams_is_value_error():
+    with pytest.raises(ValueError, match="bankr call failed: rc=1"):
+        pay.decode_response(SimpleNamespace(returncode=1))
+
+
+@pytest.mark.parametrize(("reply", "code", "stderr", "expected"), [
+    ("", 1, "\x1b[31mAPI error (502): upstream gone\x1b[0m", "rc=1 API error (502): upstream gone"),
+    ("no stderr text", 3, "", "rc=3 no stderr text"),
+    ('{"success":false,"status":503,"response":"try later"}', 0, "", "status=503"),
+])
+def test_transport_failure_reason_is_reported(tmp_path, capsys, reply, code, stderr, expected):
+    def run(argv, **kwargs):
+        if argv[1] == "wallet":
+            return result(portfolio())
+        return SimpleNamespace(stdout=reply, stderr=stderr, returncode=code)
+    armed, offer = xplan()
+    path = cli.fetch(armed, offer, pay.live_transport(run=run), tmp_path, now=NOW)
+    assert json.loads((path / "manifest.json").read_bytes())["degraded"]
+    message = capsys.readouterr().err
+    assert message.startswith("page 1 transport failed: ValueError: ")
+    assert expected in message
+
+
 def test_live_failure_retains_reservation_and_weekly_cap(tmp_path):
     calls = []
     def run(argv, **kwargs):
@@ -203,7 +271,7 @@ def test_live_failure_retains_reservation_and_weekly_cap(tmp_path):
         if argv[1] == "wallet":
             return result(portfolio())
         return result('{"success":false,"status":500,"response":"error"}')
-    transport = pay.live_transport(run=run)
+    transport = pay.live_transport(run=run, pause=0)
     for query in ("one", "two", "three"):
         armed, offer = plan(query)
         path = cli.fetch(armed, offer, transport, tmp_path, now=NOW)

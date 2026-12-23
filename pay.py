@@ -31,8 +31,8 @@ def _tail(value, size=300):
 def decode_response(result):
     """Decode the last Bankr result; object bodies lack original byte identity."""
     if result.returncode != 0:
-        raise ValueError(f"bankr call failed: rc={result.returncode} "
-                         f"{_tail(getattr(result, 'stderr', '')) or _tail(result.stdout)}")
+        tail = _tail(getattr(result, "stderr", "")) or _tail(getattr(result, "stdout", ""))
+        raise ValueError(f"bankr call failed: rc={result.returncode} {tail}")
     try:
         text = result.stdout.decode("utf-8") if isinstance(result.stdout, bytes) else result.stdout
         text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
@@ -55,8 +55,10 @@ def decode_response(result):
         if value is None:
             raise ValueError("no JSON value in bankr output")
         if value["success"] is not True:
+            response = value.get("response")
+            shown = _tail(response) if isinstance(response, str) else type(response).__name__
             raise ValueError(f"invalid or unsuccessful bankr result: status={value['status']} "
-                             f"{_tail(json.dumps(value, ensure_ascii=True))}")
+                             f"response={shown}")
         body = value["response"]
         if isinstance(body, str):
             body = body.encode("utf-8")

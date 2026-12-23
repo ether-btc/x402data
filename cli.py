@@ -149,7 +149,10 @@ def fetch(plan, offer, transport, root, *, now=None):
             except Exception as exc:
                 failure, amount = "ROUTE_DEAD", None
                 detail = f"{type(exc).__name__}: {exc}".encode("unicode_escape").decode("ascii")
-                print(f"page {seq} transport failed: {detail}", file=sys.stderr)
+                try:
+                    print(f"page {seq} transport failed: {detail}", file=sys.stderr)
+                except (OSError, ValueError):
+                    pass
             else:
                 amount = max(0, payment.amount)
                 failure = _failure(payment, offer.amount, limit)

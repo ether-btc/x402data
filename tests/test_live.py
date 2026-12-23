@@ -226,6 +226,26 @@ def test_transport_reason_survives_odd_output(tmp_path, monkeypatch):
     assert r"\ufffd" in text and r"\xf6" in text
 
 
+def test_transport_reason_broken_stderr_still_records_failure(tmp_path, monkeypatch):
+    import io
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    stream.close()
+    monkeypatch.setattr("sys.stderr", stream)
+    def run(argv, **kwargs):
+        if argv[1] == "wallet":
+            return result(portfolio())
+        return SimpleNamespace(stdout="", stderr="boom", returncode=1)
+    armed, offer = xplan()
+    path = cli.fetch(armed, offer, pay.live_transport(run=run), tmp_path, now=NOW)
+    manifest = json.loads((path / "manifest.json").read_bytes())
+    assert manifest["degraded"] and "calls" in manifest
+
+
+def test_decode_response_missing_streams_is_value_error():
+    with pytest.raises(ValueError, match="bankr call failed: rc=1"):
+        pay.decode_response(SimpleNamespace(returncode=1))
+
+
 @pytest.mark.parametrize(("reply", "code", "stderr", "expected"), [
     ("", 1, "\x1b[31mAPI error (502): upstream gone\x1b[0m", "rc=1 API error (502): upstream gone"),
     ("no stderr text", 3, "", "rc=3 no stderr text"),

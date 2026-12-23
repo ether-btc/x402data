@@ -10,6 +10,17 @@ Plan: ~/.hermes/projects/handoffs/x402-avenue-plan-20261202.md
 given `--live`. The P2 live transport exists, but the first paid call remains gated behind
 independent review and explicit operator go.
 
+## Vendors
+
+The current vendor is **XFeedAPI** (`https://api.xfeedapi.com/twitter/tweet/advanced_search`),
+the default for `plan`: Base USDC, $0.008 per page (8000 micro-USDC), payee
+`0x370a27f46fe20a3a5fb6e8259d87f3f28efd1a64`. Its 402 challenge embeds the full request URL
+(including the query string), so its decoded sha256 differs per query; the client pins the
+challenge fields instead (version, scheme, network, asset, amount, payTo, and resource URL
+against the plan's query) and records the decoded sha256 for audit.
+twitterapi.io was discontinued on 2026-12-19 (HTTP 410) and is kept only to verify old
+snapshots (`--vendor twitterapi`). Live fetches from the retired vendor are refused.
+
 ## Tests
 
 ```sh
@@ -29,12 +40,15 @@ call. A still-zero delta remains `PAYMENT_REJECTED`; the claim is not spend trut
 ## Phase 1 fixture workflow
 
 ```sh
-python3 cli.py offers --header tests/fixtures/offer.b64
-python3 cli.py plan --header tests/fixtures/offer.b64 --query 'x402 -is:retweet' --pages 1 --arm > plan.json
-python3 cli.py fetch --header tests/fixtures/offer.b64 plan.json --fixture-body tests/fixtures/search-response.json
+python3 cli.py offers --header tests/fixtures/xfeedapi-offer-ondo.b64
+python3 cli.py plan --header tests/fixtures/xfeedapi-offer-ondo.b64 --query '$ONDO -is:retweet' --pages 1 --arm > plan.json
+python3 cli.py fetch --header tests/fixtures/xfeedapi-offer-ondo.b64 plan.json --fixture-body tests/fixtures/xfeedapi-search-response.json
 python3 cli.py ls
 python3 cli.py budget
 ```
+
+The older twitterapi.io fixture still decodes for inspection and old-snapshot work:
+`python3 cli.py offers --header tests/fixtures/offer.b64 --vendor twitterapi`.
 
 Pass a snapshot directory returned by `fetch` to `python3 cli.py verify`.
 Schema version 2 hashes the receipt file into the snapshot ID. Verification checks

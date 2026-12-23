@@ -1,0 +1,3 @@
+{"plan_id":"11835e34b356572d84cb10c2f034e34513c289222619241ef96d8d66b5cac6b9","started_at":"2026-12-02T00:00:00+00:00","state":"started","week":"2026-W49"}
+{"page_cursor":null,"plan_id":"11835e34b356572d84cb10c2f034e34513c289222619241ef96d8d66b5cac6b9","reserved":3000,"seq":1,"state":"intent"}
+{"charge_usdc_micros":3000,"economic_delta_usdc_micros":3000,"plan_id":"11835e34b356572d84cb10c2f034e34513c289222619241ef96d8d66b5cac6b9","seq":1,"state":"settled"}

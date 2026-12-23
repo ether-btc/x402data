@@ -3,13 +3,14 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import zlib
 from pathlib import Path
 
 from ledger import sync_directory
-from offers import NETWORK, OFFER_AMOUNT, OFFER_PAY_TO, OFFER_PIN, USDC
+from offers import lookup
 from sources.x_search import unique_page, request_url
 
 
@@ -167,11 +168,21 @@ def verify(path):
     if not calls or len(calls) != info["planned_pages"]:
         raise ValueError("gap_detected=true: call count mismatch")
     vendor = manifest["vendor"]
-    if vendor.get("offer_sha256") != OFFER_PIN:
-        raise ValueError("vendor offer pin mismatch")
-    if vendor.get("payTo") != OFFER_PAY_TO:
+    if not isinstance(vendor, dict):
+        raise ValueError("invalid vendor block")
+    name, entry = lookup(url=vendor.get("url"))
+    if "name" in vendor and vendor["name"] != name:
+        raise ValueError("vendor name mismatch")
+    if entry["pin"] == "offer":
+        if vendor.get("offer_sha256") != entry["offer_pin"]:
+            raise ValueError("vendor offer pin mismatch")
+    elif not isinstance(vendor.get("offer_sha256"), str) or not re.fullmatch(
+            r"[0-9a-f]{64}", vendor["offer_sha256"]):
+        raise ValueError("vendor offer hash missing")
+    if (not isinstance(vendor.get("payTo"), str)
+            or vendor["payTo"].lower() != entry["pay_to"].lower()):
         raise ValueError("payTo mismatch")
-    if vendor.get("network") != NETWORK or vendor.get("asset") != USDC:
+    if vendor.get("network") != entry["network"] or vendor.get("asset") != entry["asset"]:
         raise ValueError("network/asset mismatch")
     posts, seen, seen_ids = [], set(), set()
     cursor = None
@@ -179,7 +190,7 @@ def verify(path):
         if call["seq"] != seq or call["page_cursor"] != cursor or cursor in seen:
             raise ValueError("gap_detected=true: non-contiguous cursors")
         seen.add(cursor)
-        request_hash = digest(request_url(manifest["query"], cursor).encode())
+        request_hash = digest(request_url(manifest["query"], cursor, vendor["url"]).encode())
         if call["request_sha256"] != request_hash:
             raise ValueError("request hash mismatch")
         body = gzip.decompress((path / "raw" / f"call-{seq:03}.json.gz").read_bytes())
@@ -189,7 +200,7 @@ def verify(path):
             raise ValueError("unsuccessful call")
         amount = call["charge_usdc_micros"]
         delta = call["economic_delta_usdc_micros"]
-        if type(amount) is not int or amount != OFFER_AMOUNT:
+        if type(amount) is not int or amount != entry["amount"]:
             raise ValueError("call amount != offered price")
         if type(delta) is not int or delta != amount or delta != call["balance_before"] - call["balance_after"]:
             raise ValueError("payment delta mismatch")
@@ -225,7 +236,7 @@ def verify(path):
         raise ValueError("plan vendor does not match manifest vendor")
     if plan["armed"] is not True:
         raise ValueError("plan is not armed")
-    if plan["offer_amount"] != OFFER_AMOUNT:
+    if plan["offer_amount"] != entry["amount"]:
         raise ValueError("plan offer amount does not match offered price")
     if _verify_receipts(path, calls, summary["plan_id"], manifest["receipts_sha256"]):
         raise ValueError("failed receipt in complete snapshot")

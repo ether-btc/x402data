@@ -21,7 +21,7 @@ NOW = datetime(2026, 12, 2, tzinfo=timezone.utc)
 
 
 def plan(query="x402 -is:retweet", pages=1, armed=True):
-    offer = cli.read_offer(HEADER)
+    offer = cli.read_offer(HEADER, vendor="twitterapi")
     return cli.make_plan(query, pages, pages * offer.amount, offer, armed), offer
 
 
@@ -32,13 +32,25 @@ def run(root, query, bodies):
 
 
 def test_recorded_offer():
-    offer = cli.read_offer(HEADER)
+    offer = cli.read_offer(HEADER, vendor="twitterapi")
     assert offer.amount == 3000
     assert offer.vendor["network"] == "eip155:8453"
     assert offer.vendor["asset"] == offers.USDC
     assert offer.vendor["payTo"] == "0xf08e0d1dC12420E22122e630e5bD4B2A1d2B43B2"
+    tampered = json.loads(base64.b64decode(HEADER.read_bytes()))
+    tampered["error"] += "."
     with pytest.raises(offers.RouteDead, match="differs from pin"):
-        offers.decode(HEADER.read_bytes(), offer.vendor["url"], "0" * 64)
+        offers.decode(base64.b64encode(json.dumps(tampered).encode()),
+                      vendor_name="twitterapi")
+
+
+@pytest.mark.parametrize("version", [2.0, True, "2"])
+def test_offer_requires_exact_integer_version(version):
+    challenge = json.loads(base64.b64decode(HEADER.read_bytes()))
+    challenge["x402Version"] = version
+    raw = base64.b64encode(json.dumps(challenge).encode())
+    with pytest.raises(offers.RouteDead, match="version"):
+        offers.decode(raw, vendor_name="twitterapi")
 
 
 def test_placeholder_zero_spend(tmp_path, capsys):
@@ -50,6 +62,23 @@ def test_placeholder_zero_spend(tmp_path, capsys):
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("document", [
+    "[]", "42", '"text"', "null", "true",
+    '{"vendor": 1}', '{"vendor": "x"}', '{"vendor": [1]}',
+    '{"vendor": null}', "{}",
+])
+def test_fetch_rejects_malformed_plan(document, tmp_path, capsys):
+    path = tmp_path / "plan.json"
+    path.write_text(document)
+    state = tmp_path / "state"
+    with pytest.raises(SystemExit) as failure:
+        cli.main(["--state", str(state), "fetch", "--header", str(HEADER),
+                  str(path), "--fixture-body", str(BODY)])
+    assert failure.value.code == 1
+    assert "ROUTE_DEAD" in capsys.readouterr().err
+    assert not state.exists()
+
+
 def test_unarmed(tmp_path):
     draft, offer = plan(armed=False)
     with pytest.raises(ValueError, match="unarmed"):
@@ -58,9 +87,10 @@ def test_unarmed(tmp_path):
 
 
 def test_weekly_limit(tmp_path):
-    run(tmp_path, "one", [BODY])
-    run(tmp_path, "two", [BODY])
-    armed, offer = plan("three")
+    assert cli.policy()["weekly_limit"] == 3
+    for query in ("one", "two", "three"):
+        run(tmp_path, query, [BODY])
+    armed, offer = plan("four")
     with pytest.raises(ValueError, match="weekly fetch limit"):
         cli.fetch(armed, offer, pytest.fail, tmp_path, now=NOW)
 
@@ -216,7 +246,8 @@ def test_verify_rejects_recomputed_forgery(tmp_path):
         call = dict(original["calls"][0], charge_usdc_micros=amount,
                     economic_delta_usdc_micros=amount,
                     balance_before=amount, balance_after=0,
-                    request_sha256=snapshot.digest(cli.x_search.request_url(query, None).encode()))
+                    request_sha256=snapshot.digest(cli.x_search.request_url(
+                        query, None, offers.VENDORS["twitterapi"]["base_url"]).encode()))
         summary = dict(original["budget"], cap=amount, spent_after=amount)
         total = 12345 if error == "budget totals mismatch" else amount
         forged = dict(original, query=query, vendor={**original["vendor"], **vendor_changes},
@@ -278,7 +309,7 @@ def test_offer_rejects_zero_recipient():
     challenge["accepts"][0]["payTo"] = "0x" + "0" * 40
     raw = json.dumps(challenge).encode()
     with pytest.raises(offers.RouteDead, match="ROUTE_DEAD"):
-        offers.decode(base64.b64encode(raw), challenge["resource"]["url"], snapshot.digest(raw))
+        offers.decode(base64.b64encode(raw), vendor_name="twitterapi")
 
 
 def test_prepayment_refusal_publishes_a_degraded_snapshot(tmp_path, monkeypatch):
@@ -304,16 +335,18 @@ def test_recurring_plan_identity_retry_and_weekly_limit(tmp_path):
     first, offer = plan("recurring")
     second, _ = plan("recurring")
     third, _ = plan("recurring")
-    assert len({first["plan_id"], second["plan_id"], third["plan_id"]}) == 3
+    fourth, _ = plan("recurring")
+    assert len({row["plan_id"] for row in (first, second, third, fourth)}) == 4
     path = cli.fetch(first, offer, cli.fixture_transport([BODY], offer.amount), tmp_path, now=NOW)
     journal = (tmp_path / "ledger.jsonl").read_bytes()
     assert cli.fetch(first, offer, pytest.fail, tmp_path, now=NOW) == path
     assert (tmp_path / "ledger.jsonl").read_bytes() == journal
     other = cli.fetch(second, offer, cli.fixture_transport([BODY], offer.amount), tmp_path, now=NOW)
     assert other != path
+    cli.fetch(third, offer, cli.fixture_transport([BODY], offer.amount), tmp_path, now=NOW)
     journal = (tmp_path / "ledger.jsonl").read_bytes()
     with pytest.raises(ValueError, match="weekly fetch limit"):
-        cli.fetch(third, offer, pytest.fail, tmp_path, now=NOW)
+        cli.fetch(fourth, offer, pytest.fail, tmp_path, now=NOW)
     assert (tmp_path / "ledger.jsonl").read_bytes() == journal
 
 
@@ -463,7 +496,7 @@ def test_observed_charge_over_reservation_even_at_offer_price(tmp_path, monkeypa
 
 
 def test_unpinned_offer_refused_before_state(tmp_path):
-    offer = cli.read_offer(HEADER)
+    offer = cli.read_offer(HEADER, vendor="twitterapi")
     changed = offers.Offer(offer.vendor, offer.amount + 1)
     armed = cli.make_plan("query", 1, changed.amount, changed, True)
     with pytest.raises(ValueError, match="offer differs from pin"):
@@ -499,7 +532,7 @@ def test_schema_version_two_only(tmp_path):
 
 def test_rolling_weekly_limit_and_legacy_rows(tmp_path):
     with ledger.locked(tmp_path / "ledger.jsonl") as stream:
-        for days in (6, 8):
+        for days in (5, 6, 8):
             ledger.append(stream, plan_id=str(days), state="started",
                           started_at=(NOW - timedelta(days=days)).isoformat(), week="old")
     armed, offer = plan("rolling")
@@ -518,12 +551,12 @@ def test_rolling_weekly_limit_and_legacy_rows(tmp_path):
 
 
 def test_future_starts_consume_weekly_slots(tmp_path):
-    run(tmp_path, "one", [BODY])
-    run(tmp_path, "two", [BODY])
+    for query in ("one", "two", "three"):
+        run(tmp_path, query, [BODY])
     with ledger.locked(tmp_path / "ledger.jsonl") as stream:
         entries = ledger.rows(stream)
-    assert cli._weekly_fetches(entries, NOW - timedelta(hours=1)) == 2
-    armed, offer = plan("three")
+    assert cli._weekly_fetches(entries, NOW - timedelta(hours=1)) == 3
+    armed, offer = plan("four")
     with pytest.raises(ValueError, match="weekly fetch limit"):
         cli.fetch(armed, offer, pytest.fail, tmp_path, now=NOW - timedelta(hours=1))
     assert cli._weekly_fetches(entries, NOW + timedelta(days=7, seconds=1)) == 0

@@ -10,20 +10,20 @@ import ledger
 import offers
 import snapshot
 import pay
-from offers import OFFER_PIN
+from offers import DEFAULT_VENDOR, VENDORS
 from pay import Payment
 from sources import x_search
 
 ROOT = Path(__file__).resolve().parent
-BUDGET_PIN = "e90caf390fcbbf3b71fae741b60331b8638e4cc2f084e33ad8855099d54740eb"
+BUDGET_PIN = "ba418fdb742ba064cc41dbd4b8c5d05d6a401930f7aa80fba6c205d4d58c8b30"
 
 
 def policy():
     return budget.load(ROOT / "budget.json", BUDGET_PIN)
 
 
-def read_offer(path):
-    return offers.decode(Path(path).read_bytes(), x_search.URL, OFFER_PIN)
+def read_offer(path, query=None, vendor=None):
+    return offers.decode(Path(path).read_bytes(), query, vendor)
 
 
 def make_plan(query, pages, cap, offer, armed, *, nonce=None):
@@ -80,13 +80,23 @@ def _failure(payment, price, limit):
 def fetch(plan, offer, transport, root, *, now=None):
     if plan.get("armed") is not True:
         raise ValueError("unarmed plan")
-    if (offer.amount != offers.OFFER_AMOUNT
-            or offer.vendor != dict(url=x_search.URL, network=offers.NETWORK, asset=offers.USDC,
-                                    payTo=offers.OFFER_PAY_TO, offer_sha256=OFFER_PIN)):
+    try:
+        _, entry = offers.lookup(url=(plan.get("vendor") or {}).get("url"))
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"ROUTE_DEAD: {exc}") from exc
+    vendor = offer.vendor
+    if (offer.amount != entry["amount"]
+            or vendor.get("url") != entry["base_url"]
+            or vendor.get("network") != entry["network"]
+            or vendor.get("asset") != entry["asset"]
+            or not isinstance(vendor.get("payTo"), str)
+            or vendor["payTo"].lower() != entry["pay_to"].lower()
+            or (entry["pin"] == "offer"
+                and vendor.get("offer_sha256") != entry["offer_pin"])):
         raise ValueError("ROUTE_DEAD: offer differs from pin")
     expected = make_plan(plan["query"], plan["planned_pages"], plan["cap"], offer, True,
                          nonce=plan["nonce"])
-    if plan != expected or offer.vendor["offer_sha256"] != OFFER_PIN:
+    if plan != expected:
         raise ValueError("ROUTE_DEAD: plan or offer differs from pin")
     now = now or datetime.now(timezone.utc)
     now = now.astimezone(timezone.utc)
@@ -119,7 +129,7 @@ def fetch(plan, offer, transport, root, *, now=None):
         spent, delivered = 0, 0
         failure = None
         for seq in range(1, plan["planned_pages"] + 1):
-            url = x_search.request_url(plan["query"], cursor)
+            url = x_search.request_url(plan["query"], cursor, plan["vendor"]["url"])
             # A pre-payment refusal (page outside the plan, or a price above the remaining
             # allowance) is still a failure of the snapshot: record it and break, so the
             # degraded manifest exists instead of escaping as a bare ValueError.
@@ -215,7 +225,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="verb", required=True)
     for name in ("offers", "plan", "fetch"):
         commands.add_parser(name).add_argument("--header", type=Path, required=True)
+    viewer = commands.choices["offers"]
+    viewer.add_argument("--vendor", choices=sorted(VENDORS))
+    viewer.add_argument("--query")
     planner = commands.choices["plan"]
+    planner.add_argument("--vendor", choices=sorted(VENDORS), default=DEFAULT_VENDOR)
     planner.add_argument("--query", required=True)
     planner.add_argument("--pages", type=int, required=True)
     planner.add_argument("--cap", type=int)
@@ -234,15 +248,27 @@ def main(argv=None):
     if args.state is None:
         args.state = ROOT / ".fixture-state"
     try:
-        if args.verb in ("offers", "plan", "fetch"):
-            offer = read_offer(args.header)
+        if args.verb == "fetch":
+            plan = json.loads(args.plan.read_bytes())
+            if not isinstance(plan, dict):
+                raise ValueError("ROUTE_DEAD: invalid plan")
+            vendor_block = plan.get("vendor")
+            if not isinstance(vendor_block, dict):
+                raise ValueError("ROUTE_DEAD: invalid plan vendor")
+            offer = read_offer(args.header, plan.get("query"), vendor_block.get("name"))
+            # Refuse on the decoded offer, before any live transport exists.
+            if args.live and VENDORS[offer.vendor["name"]]["retired"]:
+                raise ValueError("ROUTE_DEAD: vendor retired")
+            if args.live and vendor_block != offer.vendor:
+                raise ValueError("ROUTE_DEAD: plan vendor differs from offer")
+        elif args.verb in ("offers", "plan"):
+            offer = read_offer(args.header, args.query, args.vendor)
         if args.verb == "offers":
             result = {**offer.vendor, "amount_usdc_micros": offer.amount}
         elif args.verb == "plan":
             cap = args.cap if args.cap is not None else args.pages * offer.amount
             result = make_plan(args.query, args.pages, cap, offer, args.arm)
         elif args.verb == "fetch":
-            plan = json.loads(args.plan.read_bytes())
             transport = pay.live_transport() if args.live else fixture_transport(
                 args.fixture_body, offer.amount)
             path = fetch(plan, offer, transport, args.state)

@@ -12,6 +12,16 @@ import pay
 import wallet
 from test_phase1 import BODY, HEADER, NOW, plan
 
+FIXTURES = Path(__file__).parent / "fixtures"
+XF_HEADER = FIXTURES / "xfeedapi-offer-ondo.b64"
+XF_BODY = FIXTURES / "xfeedapi-search-response.json"
+XF_QUERY = "$ONDO -is:retweet"
+
+
+def xplan(query=XF_QUERY, pages=1, armed=True):
+    offer = cli.read_offer(XF_HEADER, query, "xfeedapi")
+    return cli.make_plan(query, pages, pages * offer.amount, offer, armed), offer
+
 
 def result(stdout, code=0):
     return SimpleNamespace(stdout=stdout, returncode=code)
@@ -127,19 +137,63 @@ def test_live_transport_argv_and_balance_delta():
 
 
 def test_live_cli_refuses_mixed_and_unarmed(tmp_path, capsys, monkeypatch):
-    draft, _ = plan(armed=False)
+    draft, _ = xplan(armed=False)
     path = tmp_path / "plan.json"
     path.write_text(json.dumps(draft))
     monkeypatch.setattr(pay, "live_transport", lambda: lambda *args: pytest.fail("paid call"))
-    base = ["--state", str(tmp_path / "state"), "fetch", "--header", str(HEADER), str(path)]
+    base = ["--state", str(tmp_path / "state"), "fetch", "--header", str(XF_HEADER), str(path)]
     with pytest.raises(SystemExit) as mixed:
-        cli.main(base + ["--live", "--fixture-body", str(BODY)])
+        cli.main(base + ["--live", "--fixture-body", str(XF_BODY)])
     assert mixed.value.code == 2
     with pytest.raises(SystemExit) as unarmed:
         cli.main(base + ["--live"])
     assert unarmed.value.code == 1
     assert "unarmed" in capsys.readouterr().err
     assert not (tmp_path / "state").exists()
+
+
+def test_live_cli_refuses_retired_vendor(tmp_path, capsys, monkeypatch):
+    armed, _ = plan()
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(armed))
+    monkeypatch.setattr(pay, "live_transport",
+                        lambda: pytest.fail("transport built for a retired vendor"))
+    state = tmp_path / "state"
+    with pytest.raises(SystemExit) as failure:
+        cli.main(["--state", str(state), "fetch", "--header", str(HEADER), str(path), "--live"])
+    assert failure.value.code == 1
+    assert "ROUTE_DEAD: vendor retired" in capsys.readouterr().err
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("retired_header", [True, False])
+@pytest.mark.parametrize("change", [
+    {"name": None}, {"name": 5}, {"name": ["twitterapi"]}, {"url": None}, {"url": 5}, {"url": []},
+    {"url": "slash"}, {"url": "upper"}, {"url": "other"}, {"extra": 1}, "nameless", "nameless-slash",
+])
+def test_live_cli_never_builds_transport_for_odd_vendor(
+        change, retired_header, tmp_path, capsys, monkeypatch):
+    armed, _ = plan() if retired_header else xplan()
+    header = HEADER if retired_header else XF_HEADER
+    vendor = dict(armed["vendor"])
+    urls = {"slash": vendor["url"] + "/", "upper": vendor["url"].upper(),
+            "other": offers.VENDORS["xfeedapi" if retired_header else "twitterapi"]["base_url"]}
+    if isinstance(change, str):
+        del vendor["name"]
+        if change == "nameless-slash":
+            vendor["url"] = urls["slash"]
+    else:
+        vendor.update({key: urls.get(value, value) if isinstance(value, str) else value
+                       for key, value in change.items()})
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps({**armed, "vendor": vendor}))
+    monkeypatch.setattr(pay, "live_transport", lambda: pytest.fail("transport built"))
+    state = tmp_path / "state"
+    with pytest.raises(SystemExit) as failure:
+        cli.main(["--state", str(state), "fetch", "--header", str(header), str(path), "--live"])
+    assert failure.value.code == 1
+    assert "ROUTE_DEAD" in capsys.readouterr().err
+    assert not state.exists()
 
 
 def test_live_failure_retains_reservation_and_weekly_cap(tmp_path):
@@ -150,7 +204,7 @@ def test_live_failure_retains_reservation_and_weekly_cap(tmp_path):
             return result(portfolio())
         return result('{"success":false,"status":500,"response":"error"}')
     transport = pay.live_transport(run=run)
-    for query in ("one", "two"):
+    for query in ("one", "two", "three"):
         armed, offer = plan(query)
         path = cli.fetch(armed, offer, transport, tmp_path, now=NOW)
         manifest = json.loads((path / "manifest.json").read_bytes())
@@ -159,28 +213,31 @@ def test_live_failure_retains_reservation_and_weekly_cap(tmp_path):
         assert receipt["economic_delta_usdc_micros"] is None
         assert receipt["charge_usdc_micros"] == 3000
     with ledger.locked(tmp_path / "ledger.jsonl") as stream:
-        assert ledger.spent(ledger.rows(stream)) == 6000
-    armed, offer = plan("three")
+        assert ledger.spent(ledger.rows(stream)) == 9000
+    armed, offer = plan("four")
     with pytest.raises(ValueError, match="weekly fetch limit"):
         cli.fetch(armed, offer, transport, tmp_path, now=NOW)
-    assert len(calls) == 9
+    assert len(calls) == 13
 
 
 def test_live_cli_fetch_and_offer_pin(tmp_path, monkeypatch, capsys):
-    armed, offer = plan()
+    armed, offer = xplan()
     path = tmp_path / "plan.json"
     path.write_text(json.dumps(armed))
     calls = []
     def run(argv, **kwargs):
         calls.append(argv)
         if argv[1] == "wallet":
-            return result(portfolio("2.643392" if len(calls) > 3 else "2.646392"))
-        return result(json.dumps({"success": True, "status": 200, "response": BODY.read_text()}))
+            return result(portfolio("2.638392" if len(calls) > 3 else "2.646392"))
+        return result(json.dumps({"success": True, "status": 200, "response": XF_BODY.read_text()}))
     pay_transport = pay.live_transport(run=run)
     monkeypatch.setattr(pay, "live_transport", lambda: pay_transport)
-    base = ["--state", str(tmp_path / "state"), "fetch", "--header", str(HEADER), str(path), "--live"]
+    base = ["--state", str(tmp_path / "state"), "fetch", "--header", str(XF_HEADER), str(path), "--live"]
     assert cli.main(base) == 0
     assert (tmp_path / "state") in Path(capsys.readouterr().out.strip()).parents
+    paid = [argv for argv in calls if argv[1] == "x402"]
+    assert len(paid) == 1
+    assert paid[0][7] == "0.008000"
     altered = {**armed, "offer_amount": offer.amount + 1}
     path.write_text(json.dumps(altered))
     with pytest.raises(SystemExit) as failure:

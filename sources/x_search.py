@@ -1,15 +1,13 @@
-"""TwitterAPI.io advanced search request and response schema."""
+"""x402 advanced-search request URL and response schema (twitterapi.io / XFeedAPI)."""
 import json
 from urllib.parse import quote, urlencode
 
-URL = "https://api.twitterapi.io/x402/twitter/tweet/advanced_search"
 
-
-def request_url(query, cursor):
+def request_url(query, cursor, base_url):
     params = {"query": query, "queryType": "Latest"}
     if cursor:
         params["cursor"] = cursor
-    return f"{URL}?{urlencode(params, quote_via=quote)}"
+    return f"{base_url}?{urlencode(params, quote_via=quote)}"
 
 
 def page(body):

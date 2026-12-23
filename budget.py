@@ -5,7 +5,7 @@ from pathlib import Path
 
 MAX_CAP = 150_000
 MAX_PAGES = 50
-MAX_WEEKLY = 2
+MAX_WEEKLY = 3  # operator decision 2026-12-23 (was 2)
 
 
 def load(path, pinned_sha256):

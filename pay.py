@@ -21,10 +21,18 @@ class Payment:
         return self.balance_before - self.balance_after
 
 
+def _tail(value, size=300):
+    """Printable end of a Bankr output stream, for error messages only."""
+    text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value or "")
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    return " ".join(text.split())[-size:]
+
+
 def decode_response(result):
     """Decode the last Bankr result; object bodies lack original byte identity."""
     if result.returncode != 0:
-        raise ValueError("bankr call failed")
+        raise ValueError(f"bankr call failed: rc={result.returncode} "
+                         f"{_tail(getattr(result, 'stderr', '')) or _tail(result.stdout)}")
     try:
         text = result.stdout.decode("utf-8") if isinstance(result.stdout, bytes) else result.stdout
         text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
@@ -47,7 +55,8 @@ def decode_response(result):
         if value is None:
             raise ValueError("no JSON value in bankr output")
         if value["success"] is not True:
-            raise ValueError("invalid or unsuccessful bankr result")
+            raise ValueError(f"invalid or unsuccessful bankr result: status={value['status']} "
+                             f"{_tail(json.dumps(value))}")
         body = value["response"]
         if isinstance(body, str):
             body = body.encode("utf-8")

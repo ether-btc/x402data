@@ -196,6 +196,24 @@ def test_live_cli_never_builds_transport_for_odd_vendor(
     assert not state.exists()
 
 
+@pytest.mark.parametrize(("reply", "code", "stderr", "expected"), [
+    ("", 1, "\x1b[31mAPI error (502): upstream gone\x1b[0m", "rc=1 API error (502): upstream gone"),
+    ("no stderr text", 3, "", "rc=3 no stderr text"),
+    ('{"success":false,"status":503,"response":"try later"}', 0, "", "status=503"),
+])
+def test_transport_failure_reason_is_reported(tmp_path, capsys, reply, code, stderr, expected):
+    def run(argv, **kwargs):
+        if argv[1] == "wallet":
+            return result(portfolio())
+        return SimpleNamespace(stdout=reply, stderr=stderr, returncode=code)
+    armed, offer = xplan()
+    path = cli.fetch(armed, offer, pay.live_transport(run=run), tmp_path, now=NOW)
+    assert json.loads((path / "manifest.json").read_bytes())["degraded"]
+    message = capsys.readouterr().err
+    assert message.startswith("page 1 transport failed: ValueError: ")
+    assert expected in message
+
+
 def test_live_failure_retains_reservation_and_weekly_cap(tmp_path):
     calls = []
     def run(argv, **kwargs):

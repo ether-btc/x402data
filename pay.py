@@ -96,12 +96,23 @@ def bankr_call(url, limit, *, read_balance, decode_response, run=subprocess.run,
     return Payment(body, status, before, after)
 
 
-def live_transport(*, run=subprocess.run, timeout=120, balance_timeout=30):
-    """Build a single-attempt Bankr transport; runner injection supports offline tests."""
+def live_transport(*, run=subprocess.run, timeout=120, balance_timeout=30, pause=15,
+                   sleep=time.sleep):
+    """Build a single-attempt Bankr transport; runner injection supports offline tests.
+
+    Waits `pause` seconds before every call after the first. On 2026-12-23 a second payment sent
+    seconds after the first failed uncharged; the same page succeeded later. Cause unproven.
+    """
+    used = False
+
     def precheck():
         return read_usdc_micros(run=run, timeout=balance_timeout)
 
     def call(url, limit):
+        nonlocal used
+        if used:
+            sleep(pause)
+        used = True
         return bankr_call(url, limit, read_balance=precheck,
                           decode_response=decode_response, run=run, timeout=timeout)
     call.precheck = precheck

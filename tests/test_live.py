@@ -196,6 +196,19 @@ def test_live_cli_never_builds_transport_for_odd_vendor(
     assert not state.exists()
 
 
+def test_live_transport_pauses_between_calls_only():
+    events = []
+    def run(argv, **kwargs):
+        events.append(argv[1])
+        return result(portfolio() if argv[1] == "wallet" else
+                      json.dumps({"success": True, "status": 200, "response": "{}"}))
+    transport = pay.live_transport(run=run, sleep=lambda seconds: events.append(seconds))
+    for _ in range(3):
+        transport("https://example.invalid", 8000)
+    one = ["wallet", "x402", "wallet"]
+    assert events == one + [15] + one + [15] + one
+
+
 @pytest.mark.parametrize(("reply", "code", "stderr", "expected"), [
     ("", 1, "\x1b[31mAPI error (502): upstream gone\x1b[0m", "rc=1 API error (502): upstream gone"),
     ("no stderr text", 3, "", "rc=3 no stderr text"),
@@ -221,7 +234,7 @@ def test_live_failure_retains_reservation_and_weekly_cap(tmp_path):
         if argv[1] == "wallet":
             return result(portfolio())
         return result('{"success":false,"status":500,"response":"error"}')
-    transport = pay.live_transport(run=run)
+    transport = pay.live_transport(run=run, pause=0)
     for query in ("one", "two", "three"):
         armed, offer = plan(query)
         path = cli.fetch(armed, offer, transport, tmp_path, now=NOW)
